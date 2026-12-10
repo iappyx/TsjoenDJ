@@ -1,0 +1,155 @@
+<p align="center"><img src="screenshots/icon.png" width="128" alt="Tsjoen DJ icon"></p>
+
+# Tsjoen DJ
+
+**A free, native Mac DJ app for your own music.** Two or four decks, a full mixer, effects and a sampler, with
+software that knows where the drop is, who is singing, and what mixes well next, and that takes a track apart into
+voice, drums and bass while it plays. And after the night, you can replay your set and fix what went wrong.
+
+Great DJ software shouldn't cost you a subscription. Tsjoen DJ is free and open source: no monthly fee, no account,
+nothing locked away. It runs on your Mac only, with no telemetry, and never changes your music files.
+
+![Two synced tracks in Tsjoen DJ, with their waveforms, the mixer, the effects and the library](screenshots/playing.jpg)
+
+> Version 1.0. What it can't do yet is listed [below](#not-there-yet).
+
+## What's in it
+
+**The music keeps playing**
+- The sound runs in a program of its own. If the app crashes, the music goes on; if the sound engine crashes, it is
+  started again where it was
+- Music moves to another output when your audio device disappears
+- Gig mode keeps your Mac awake, stops background work, shows the health of your set, and steps in when nothing is
+  lined up. It has a panic button
+
+**It understands your music**
+- Beats, key, energy and sections of every track, found on your Mac, with a live countdown to the next drop or break.
+  Point at the coloured strip under a waveform to see which part is which; ⌥-click a part to jump to it
+- Beatgrids that follow tracks recorded from vinyl, and an editor for when one is wrong; right-click a track or the tempo on a deck and choose Analyse Again to start over
+- **Take a track apart while it plays**: switch its voice, music, drums or bass off and on. The voice is split with
+  what macOS has built in; drums and bass need a free model that the app offers to download once (146 MB). A track
+  is split in the background in a few seconds, and the buttons work as soon as the part under the playhead is done
+
+**Mixing**
+- Beat sync, keylock, key shift, loops, loop rolls, eight hot cues, beat jump, slip, reverse, brake and scratching
+- **Slicer**: eight pads for the eight beats of the two bars that are playing. Hold one to repeat it; let go and the
+  song carries on where it would have been
+- Three-band EQ that can cut a band completely, automatic gain and a limiter. The filter knob of each channel can
+  also be noise, crush, space or dub echo: click its name to choose
+- Sixteen effects in time with the music, from echo and tape echo to wobble, spiral, vinyl, pump, pitch and compressor
+- A sampler with 16 pads in four banks for your own sounds. **Grab** puts the last beats of the mix on a pad, as a
+  loop that keeps time
+- **A microphone** with talkover: the music goes down while you speak. Echo and reverb on your voice, in your recordings too
+- Headphones on the same device or on a second one, kept in time with the speakers
+- **Any MIDI controller**: Settings ▸ Controllers asks you to press or move each control once. Jog wheels scratch and
+  nudge, buttons light up, and knobs only take over once they reach the value on screen
+- Next Up: suggestions from your own library, with the reasons
+- A Mix button with seven transitions. They let one person sing at a time, and Acapella Mix puts the singer of one track
+  over the music of the next
+- Automix, for when you want to dance too
+
+**Your library**
+- MP3, AAC, FLAC, ALAC, WAV, AIFF, Ogg Vorbis and Opus
+- Instant search, for example `bpm:120-126 key:8A`, and one click for tracks that mix well with what is playing
+- Star ratings, eight colours, comments and your own tags, all searchable: `rating:4-5 color:teal tag:warm-up`
+- Crates, and **smart crates** that fill themselves from rules such as "4 stars or more, 120 to 126 BPM, not played
+  for a month"
+- Playlists in and out (M3U), and a history of your sets with tracklists
+- A backup of your library on every day you use the app, and Settings ▸ Library ▸ Restore Backup… to go back to one
+- Moved or renamed files are found again with their ratings, tags and cues; for the rest there is Locate… in the
+  track's menu
+- Recording to 24-bit WAV
+
+![Stem Lanes: drums, bass, voice and the rest of each track in rows of their own, with the drums of deck A switched off](screenshots/stems.jpg)
+
+![Four decks, each with its own colour, and the sampler](screenshots/four-decks.jpg)
+
+**Three layouts** (View menu, ⌘⌥1 to ⌘⌥3): Standard; Performance, with bigger waveforms and the effects and
+sampler but no library; and Prep, with small decks and a big library. **Three themes**: Dark, Midnight (pure black)
+and Daylight (easier to read in a bright room). **Seven waveform styles**: Moonlight, Moonlight with Stems, Stem
+Lanes (one row each for drums, bass, voice and the rest), Bass Below (bass grows down, highs grow up), Beat Blocks
+(snapped to the beatgrid), Body and Peaks, and Neon Lines; in deck colours, spectrum colours or white. **Every deck
+can have its own colour**: click its letter next to the waveform to pick one, or set them in Settings.
+
+![The Prep layout: small decks and a big library with ratings, colours, tags and smart crates](screenshots/library.jpg)
+
+## Replay and fix your sets
+
+Tsjoen DJ writes down everything you do while you play. Afterwards you can play the set again on the decks, with every
+fader and knob moving as you moved it, and fix the moments that went wrong.
+
+- **The whole night on one timeline**: the tracks on each deck, the transitions with their names, and the music itself
+- **Tips**: two basslines at once, beats out of step, two singers at once, too loud, silence. Each with a Listen
+  button, and most with a fix that you hear right away
+- **Every action in plain words**, per track: “Fader A down, over 8 bars”, “B Low off”, “Echo on”
+- **Take over**: touch any control during the replay and play that part again yourself. Hand back, and the rest of the
+  set goes on as you played it
+- Move a transition a bar earlier or later, or put a transition of the Mix button in its place
+- **Before and after**: the original is never changed, and everything can be undone
+- **Save as Recording**: a WAV file of the fixed set with a CUE sheet and a track list
+
+Open a set from History in the library and choose **Replay and Fix**.
+
+![A set being replayed, with its timeline and a tip about two basslines at once](screenshots/replay.jpg)
+
+## Keys
+
+| | Deck A | Deck B |
+|---|---|---|
+| Cue, play, sync, loop | Q W E R | I O P U |
+| Nudge back, forward | A S | K L |
+| Voice on or off | D | J |
+| Hot cues 1 to 4 | 1 2 3 4 | 7 8 9 0 |
+| Load the selected track | ⌘1 | ⌘2 |
+
+With four decks, Tab moves these keys to C and D, and ⌘3 and ⌘4 load them. The sampler is on Z X C V B N M and the
+comma. ⌘K finds every track and most actions, ⌘F searches the library and ⌘R records. The list is also in the app:
+Help ▸ Keyboard Shortcuts.
+
+## Settings
+
+Tsjoen DJ ▸ Settings (⌘,) has the theme, layout, waveform style and deck colours, the audio devices and buffer, where
+recordings go, the tempo range, how the Mix button behaves, splitting voices and the drums and bass model, your music
+folders and how much disk space prepared tracks may use.
+
+<img src="screenshots/settings.png" width="560" alt="The Mixing page of Settings">
+
+Something not right? Help ▸ Report a Problem (⇧⌘R) keeps that moment in a folder on your Mac: your note, the state of
+the decks, the last messages and every move of the set, so it can be played back exactly.
+
+## Not there yet
+
+- Ready-made layouts for particular controller models, and controllers that use HID instead of MIDI
+- Importing cues and playlists from other DJ apps and from Apple Music
+
+## Download
+
+Get the latest zip from [**Releases**](../../releases/latest). For Macs with Apple Silicon, macOS 27 or newer.
+
+1. Unzip it and drag **Tsjoen DJ** to your **Applications** folder.
+2. Open it. macOS says that it can't verify the developer, because the app is not notarised by Apple, which needs a paid
+   developer account. Click **Done**.
+3. Open **System Settings ▸ Privacy & Security**, scroll down to **Security** and click **Open Anyway**. You only do
+   this once.
+
+No music at hand? File ▸ Add Demo Tracks makes a few.
+
+## Build
+
+Needs Xcode 27 and Rust. Downloaded crates stay inside the project folder.
+
+```bash
+scripts/build-app.sh release --run   # build "build/Tsjoen DJ.app" and open it
+scripts/check.sh                     # formatting, lints and license check; needs cargo-deny
+```
+
+The sound engine, analysis and library are written in Rust (`core/`), the app in Swift with SwiftUI and Metal (`macos/`).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Software by others in the app: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), also under
+About ▸ Acknowledgements.
+
+Drums and bass are separated with the 4-stem model of [Spleeter](https://github.com/deezer/spleeter) by Deezer
+Research (MIT License, © Deezer SA). The model is not part of this repository or the app: the app downloads it from
+Deezer's release page when you ask for it, checks its SHA-256, and keeps the license next to it.

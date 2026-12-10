@@ -1,0 +1,70 @@
+# Builds Tsjoen DJ.app on GitHub's macOS runners.
+# - Push a tag like v1.0.0: builds that version and publishes it as a GitHub Release with a zip and
+#   its checksum. A release made on GitHub's website (which also creates the tag) gets the zip added.
+# - Run it by hand (Actions tab -> Release -> Run workflow): builds and checks the app, publishes nothing.
+# The app is signed ad hoc with the hardened runtime (no Apple developer account), so people confirm
+# it once via "Open Anyway".
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+# Third-party actions are pinned to full commit hashes, so a moved tag cannot change what runs here.
+permissions:
+  contents: write # needed to create the release
+jobs:
+  build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: stable
+      - name: Set version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=0.0.0-test" >> "$GITHUB_ENV"
+          fi
+      - name: Build
+        run: source scripts/env.sh && python3 scripts/generate-notices.py && REMAP=1 RELEASE=1 scripts/build-app.sh release
+      - name: Check that the app carries no build paths
+        run: |
+          if strings "build/Tsjoen DJ.app/Contents/MacOS/"* "build/Tsjoen DJ.app/Contents/Helpers/"* | grep "/Users/"; then
+            echo "::error::build paths left in the app"; exit 1
+          fi
+      - name: Check that the test harness is left out
+        run: |
+          if strings "build/Tsjoen DJ.app/Contents/MacOS/Tsjoen" | grep -q "test harness is running"; then
+            echo "::error::the test harness is in the app"; exit 1
+          fi
+      - name: Package
+        run: |
+          name="Tsjoen-DJ-$VERSION.zip"
+          ditto -c -k --keepParent "build/Tsjoen DJ.app" "$name"
+          shasum -a 256 "$name" > "$name.sha256"
+          echo "ASSET=$name" >> "$GITHUB_ENV"
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          A free DJ app for your own music. For Macs with Apple Silicon, macOS 27 or newer.
+
+          **Install:** download \`$ASSET\`, unzip it, and drag **Tsjoen DJ** to your Applications folder.
+
+          **First launch:** Tsjoen DJ is not notarised by Apple, so macOS says it can't verify the developer.
+          Click **Done**, then open **System Settings ▸ Privacy & Security**, scroll down to Security and click
+          **Open Anyway**. You only do this once.
+
+          No account, no subscription, no telemetry. The network is only used when you ask for the drums and
+          bass model.
+          EOF
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
+              --title "Tsjoen DJ $VERSION" --notes-file notes.md
+          fi

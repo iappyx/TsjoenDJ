@@ -1,0 +1,17 @@
+[package]
+name = "tsjoen-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+[dependencies]
+tsjoen-core.workspace = true
+tsjoen-engine.workspace = true
+tsjoen-media.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+[lints]
+workspace = true
+[dev-dependencies]
+tsjoen-library.workspace = true

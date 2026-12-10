@@ -1,0 +1,451 @@
+import AppKit
+import SwiftUI
+import TsjoenCore
+import TsjoenDesign
+import TsjoenRender
+
+struct Notice: Identifiable, Equatable {
+    let id = UUID()
+    var text: String
+    var icon: String
+    var isProblem = false
+}
+
+/// Everything the app knows, on the main actor.
+@MainActor @Observable
+final class AppModel {
+    let places = Places()
+    let preferences = Preferences(store: Harness.isActive ? nil : .standard)
+    var settingsTab = SettingsTab.general
+    /// Only views can open the Settings window, so the main window lends its way.
+    @ObservationIgnored var openSettings: (() -> Void)?
+    @ObservationIgnored var openReport: (() -> Void)?
+    /// The moment the DJ asked to report a problem, kept until the note is saved.
+    @ObservationIgnored var pendingReport: ProblemReport?
+    /// The last messages shown, with their time, for a problem report.
+    @ObservationIgnored private(set) var recentMessages: [String] = []
+    @ObservationIgnored let clock = FrameClock()
+    /// All decks of the engine. The interface shows the first two or all four.
+    let allDecks = (0..<4).map { Deck(index: $0) }
+    private(set) var showsFour = !Harness.isActive && UserDefaults.standard.bool(forKey: "fourDecks")
+    var decks: [Deck] { showsFour ? allDecks : Array(allDecks.prefix(2)) }
+    /// Decks that the left and right hand play on the keyboard.
+    private(set) var hands = [0, 1]
+    let browser = Browser()
+    /// Help bubbles of the main window.
+    let hints = HintCenter()
+    let effects = (0..<2).map { unit in (0..<3).map { Effect(unit: unit, slot: $0) } }
+    /// Decks per effect unit, as a bit mask.
+    private(set) var effectDecks: [UInt8] = [0b01, 0b10]
+    @ObservationIgnored private(set) lazy var mixer = Mixer(model: self)
+    @ObservationIgnored private(set) lazy var assistant = Assistant(model: self)
+    @ObservationIgnored private(set) lazy var gig = GigMode(model: self)
+    @ObservationIgnored private(set) lazy var mic = Microphone(model: self, store: Harness.isActive ? nil : .standard)
+    @ObservationIgnored private(set) lazy var controllers = Controllers(model: self, folder: places.support.appending(path: "Controllers", directoryHint: .isDirectory))
+    @ObservationIgnored private(set) lazy var sampler = SamplerModel(folder: places.samples) { [weak self] in self?.tell($0, "exclamationmark.triangle.fill", problem: true) }
+    @ObservationIgnored private(set) var library: Library?
+    @ObservationIgnored private(set) var player: Player?
+    /// A set being played again, if any.
+    var replay: Replay?
+    /// Output frames of the engine at the last frame on screen.
+    @ObservationIgnored private(set) var engineFrames: UInt64 = 0
+    /// Working files of the set being replayed, by track.
+    @ObservationIgnored var replayFiles: [Int64: URL] = [:]
+    /// Titles of the tracks of the set being replayed.
+    var replayNames: [Int64: String] = [:]
+    @ObservationIgnored let working: WorkingFiles
+    /// The model that separates drums and bass, once somebody has downloaded it.
+    let drumsBass: DrumsBassModel
+    @ObservationIgnored var loads: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored var background: [Task<Void, Never>] = []
+    /// Decks still reading their track from its file; the background analysis waits for them.
+    @ObservationIgnored var decksReading = 0
+    /// Which set of background lanes is current; an older lane that ends late leaves a newer set alone.
+    @ObservationIgnored var backgroundGeneration = 0
+    @ObservationIgnored var lanesRunning = 0
+    /// Tracks being analysed in the background right now.
+    @ObservationIgnored var claimed: Set<Int64> = []
+    @ObservationIgnored private var engineListener: EngineListener?
+
+    private(set) var isConnected = false
+    private(set) var output: OutputStatus?
+    private(set) var devices: [DeviceInfo] = []
+    private(set) var notices: [Notice] = []
+    /// Tracks played since the app started, dimmed in the library.
+    private(set) var playedTonight: Set<Int64> = []
+    var analyzing = 0
+    var importing: (done: Int, total: Int)?
+    var recordingURL: URL?
+    private(set) var recordedSeconds = 0
+    /// Comes from the engine, which keeps recording even when the app restarts.
+    private(set) var isRecording = false
+    /// After an engine restart the recording goes on in a new part; until the new engine has written
+    /// its first sound, Record stays lit instead of flickering off.
+    @ObservationIgnored private var recordingResumesUntil: Date?
+    /// Set by Restore Backup: quit without asking, and open again with the restored library.
+    @ObservationIgnored var relaunchAfterQuit = false
+    private(set) var load = 0.0
+    private(set) var dropouts = 0
+    var isPaletteOpen = false
+
+    var crossfader: Float = 0.5 { didSet { if !adopting { player?.crossfader(position: crossfader) } } }
+    var master: Float = 1 { didSet { if !adopting { player?.master(level: master) } } }
+    var cueMix: Float = 0 { didSet { if !adopting { player?.cueMix(amount: cueMix) } } }
+    var headphones: Float = 0.8 { didSet { if !adopting { player?.headphones(level: headphones) } } }
+    var splitCue = false {
+        didSet {
+            guard !adopting else { return }
+            sendSplitCue()
+            preferences.splitCue = splitCue
+        }
+    }
+    var quantize = true {
+        didSet {
+            guard !adopting else { return }
+            player?.quantize(on: quantize)
+            preferences.quantize = quantize
+        }
+    }
+    var outputUid: String?
+    /// Second device that plays the headphones.
+    var phonesUid: String?
+    var bufferFrames: UInt32 = 256
+    @ObservationIgnored private var adopting = false
+
+    init() {
+        working = WorkingFiles(folder: places.working)
+        drumsBass = DrumsBassModel(places: places)
+        // The switch that came before the list of styles.
+        let layered = UserDefaults.standard.bool(forKey: "waveStems") ? WaveLook.layers : .moonlight
+        DeckScene.look = UserDefaults.standard.string(forKey: "waveLook").flatMap(WaveLook.init) ?? layered
+        working.removeSourceCopies()
+        allDecks.forEach { $0.chosenRange = preferences.tempoRange }
+        // A grid edited on a deck shows its new tempo in the library too.
+        allDecks.forEach {
+            $0.onEdited = { [weak self] track in self?.browser.refresh(track) }
+            $0.onProblem = { [weak self] text in self?.tell(text, "exclamationmark.triangle.fill", problem: true) }
+        }
+        drumsBass.installed = { [weak self] in self?.separateLoadedDrumsBass() }
+        // Not the display link: mixing and Automix must go on when nothing is drawn.
+        clock.drive(self) { [weak self] in self?.update($0) }
+    }
+
+    // MARK: Start and stop
+
+    func start() {
+        do {
+            try places.prepare()
+            // A backup chosen in Settings goes in before the library is opened.
+            do {
+                if let kept = try finishRestore(library: places.library.path, backups: places.backups.path) {
+                    tell("The backup is back. The library you had is kept in Backups as “\(URL(fileURLWithPath: kept).lastPathComponent)”.", "clock.arrow.circlepath")
+                }
+            } catch {
+                tell("The backup could not be restored: \(error.plain) Your library is as it was.", "exclamationmark.triangle.fill", problem: true)
+            }
+            library = try Library.open(path: places.library.path)
+        } catch {
+            tell("The library can’t be opened: \(error.plain)", "exclamationmark.triangle.fill", problem: true)
+        }
+        browser.library = library
+        browser.onProblem = { [weak self] text in self?.tell(text, "exclamationmark.triangle.fill", problem: true) }
+        // A file that changed: its waveform and decoded copy go, unless a deck or the analysis uses them.
+        browser.onStale = { [weak self] ids in
+            guard let self, let library else { return }
+            let busy = Set(allDecks.compactMap { $0.track?.id }).union(claimed)
+            let done = ids.filter { !busy.contains($0) }
+            for id in done {
+                try? FileManager.default.removeItem(at: places.waveform(id))
+                for _ in 0..<8 {
+                    guard let pcm = working.find(id) else { break }
+                    working.remove(pcm)
+                }
+            }
+            try? library.clearStale(tracks: done)
+        }
+        browser.reload()
+        // A scripted run never reaches a speaker, however it was started: people may be asleep.
+        let silent = ProcessInfo.processInfo.environment["TSJOEN_SILENT"] != nil || Harness.isActive
+        let listener = EngineListener(model: self)
+        engineListener = listener
+        do {
+            player = try Player.start(
+                engine: Places.helper("tsjoen-engine").path, directory: places.engine.path, silent: silent, listener: listener)
+        } catch {
+            tell("The audio engine can’t start: \(error.plain)", "exclamationmark.triangle.fill", problem: true)
+        }
+        allDecks.forEach { $0.player = player }
+        effects.joined().forEach { $0.player = player }
+        sampler.player = player
+        mic.player = player
+        analyzeInBackground()
+        rescan()
+        controllers.start()
+        logStore.refresh()
+        if !Harness.isActive { backUp() }
+    }
+
+    /// Makes today's backup of the library, unless there is one; says so when it fails.
+    func backUp() {
+        guard let library else { return }
+        let folder = places.backups.path
+        Task {
+            let result = await Task.detached(priority: .background) { Result { try library.backUp(folder: folder) } }.value
+            if case .failure(let error) = result {
+                tell("Today’s backup of the library could not be made: \(error.plain) Check that the disk is not full.", "exclamationmark.triangle.fill", problem: true)
+            }
+        }
+    }
+
+    /// Picks up the work that gig mode held back.
+    func resumeBackgroundWork() {
+        analyzeInBackground()
+        rescan()
+    }
+
+    func quit() {
+        background.forEach { $0.cancel() }
+        player?.quit()
+        // One file again, without `-wal`: a backup copied over it later can't be mixed with old changes.
+        try? library?.close()
+    }
+
+    // MARK: Two or four decks
+
+    func toggleFour() {
+        if showsFour, allDecks.dropFirst(2).contains(where: \.isPlaying) {
+            tell("Decks C and D are playing. Stop them before hiding them.", "hand.raised.fill")
+            return
+        }
+        showsFour.toggle()
+        hands = [0, 1]
+        if !Harness.isActive { UserDefaults.standard.set(showsFour, forKey: "fourDecks") }
+    }
+
+    func hasKeys(_ deck: Deck) -> Bool { hands[deck.index % 2] == deck.index }
+    func giveKeys(to deck: Deck) { hands[deck.index % 2] = deck.index }
+
+    /// Moves each hand to the other deck on its side: A and C, B and D.
+    func swapHands() { if showsFour { hands = hands.map { $0 < 2 ? $0 + 2 : $0 - 2 } } }
+
+    // MARK: Effects
+
+    /// Puts a deck on an effect unit or takes it off. The engine allows one unit per deck.
+    func toggleEffects(_ unit: Int, deck: Int) {
+        let bit = UInt8(1 << deck)
+        effectDecks[unit] ^= bit
+        if effectDecks[unit] & bit != 0 { effectDecks[1 - unit] &= ~bit }
+        player?.fxAssign(unit: UInt8(unit), decks: effectDecks[unit])
+    }
+
+    // MARK: Engine events
+
+    fileprivate func connected(_ s: MixerSettings, restored: Bool) {
+        isConnected = true
+        if restored {
+            // A recording stops with the engine; it goes on in a new file next to the first.
+            if let old = recordingURL {
+                let url = Self.nextPart(of: old)
+                player?.record(path: url.path)
+                recordingURL = url
+                recordingResumesUntil = .now + 3
+                isRecording = true
+                tell("The audio engine restarted. The recording goes on in “\(url.lastPathComponent)”", "bolt.heart.fill")
+            } else {
+                tell("The audio engine restarted and picked up where it was", "bolt.heart.fill")
+            }
+            return
+        }
+        adopt(s)
+        (cueMix, headphones) = (s.cueMix, s.headphones)
+        adopting = true
+        (splitCue, outputUid, bufferFrames) = (s.splitCue, s.outputUid, s.bufferFrames)
+        phonesUid = s.phonesUid
+        // The engine only has split cue while it can work; the DJ's wish stays for the next stereo device.
+        if !canSplitCue, preferences.splitCue { splitCue = true }
+        adopting = false
+        sampler.connect(engineHasSounds: s.sampleCount > 0)
+        if s.decks.allSatisfy({ $0.trackId == nil }) {
+            restoreChoices()
+            if quantize != preferences.quantize { quantize = preferences.quantize }
+            if splitCue != preferences.splitCue { splitCue = preferences.splitCue }
+            effects.joined().forEach { $0.prepare() }
+        }
+        if s.decks.dropFirst(2).contains(where: { $0.trackId != nil }) { showsFour = true }
+    }
+
+    /// Takes over what the engine plays: after an app restart, and while a set is replayed.
+    private func adopt(_ s: MixerSettings) {
+        adopting = true
+        (crossfader, master, quantize) = (s.crossfader, s.master, s.quantize)
+        adopting = false
+        for (unit, settings) in zip(effects, s.fx) { for (e, f) in zip(unit, settings) { e.adopt(f) } }
+        effectDecks = [UInt8](s.fxDecks)
+        sampler.level = s.samplerLevel
+        if replay != nil, s.decks.dropFirst(2).contains(where: { $0.trackId != nil }), !showsFour { showsFour = true }
+        for (deck, settings) in zip(allDecks, s.decks) {
+            if settings.trackId != deck.track?.id {
+                if let id = settings.trackId, let track = try? library?.track(id: id), let details = try? library?.details(id: id) {
+                    loads[deck.index]?.cancel()
+                    (deck.isPreparing, deck.isAnalyzing) = (false, false)
+                    deck.show(track, details)
+                    deck.pcm = replayFiles[id] ?? deck.pcm
+                    showPictures(of: track, on: deck)
+                } else if settings.trackId == nil, replay != nil {
+                    deck.clear()
+                }
+            }
+            deck.adopt(settings)
+        }
+    }
+
+    fileprivate func replayed(_ s: MixerSettings) {
+        guard replay != nil else { return }
+        adopt(s)
+    }
+
+    // MARK: State of the parts in other files
+
+    /// Changes whenever the set logs change, so that views showing them are drawn again.
+    private(set) var setLogsVersion = 0
+    @ObservationIgnored lazy var logStore: SetLogs = {
+        let store = SetLogs(folder: places.engine.appending(path: "sessions", directoryHint: .isDirectory))
+        store.changed = { [weak self] in
+            self?.setLogsVersion += 1
+            self?.setLogMatches = [:]
+        }
+        return store
+    }()
+    /// `log(forSet:)` by set, until the logs change.
+    @ObservationIgnored var setLogMatches: [Int64: (at: Date, log: SetLogInfo?)] = [:]
+
+    /// The DJ's own settings that a replay takes over, to give back afterwards.
+    @ObservationIgnored var beforeReplay: (quantize: Bool, master: Float)?
+
+    @ObservationIgnored var toldAnalysisNotSaved = false
+
+    fileprivate func lost() { isConnected = false }
+
+    fileprivate func outputChanged(_ new: OutputStatus) {
+        if new.fallback, output?.fallback != true {
+            let text = new.name.isEmpty ? "No audio output. Connect a device to hear the set." : "Your audio device is gone. Playing through \(new.name)."
+            tell(text, "speaker.slash.fill", problem: true)
+        } else if output?.fallback == true, !new.fallback {
+            tell("Back on \(new.name)", "hifispeaker.fill")
+        }
+        output = new
+    }
+
+    /// For screenshots: a silent run has no device, and "No output" looks like a fault.
+    func pretendOutput(_ name: String) {
+        guard Harness.isActive, var pretend = output else { return }
+        (pretend.name, pretend.fallback) = (name, false)
+        output = pretend
+    }
+
+    fileprivate func devicesChanged(_ new: [DeviceInfo]) { devices = new }
+
+    func tell(_ text: String, _ icon: String, problem: Bool = false) {
+        let notice = Notice(text: text, icon: icon, isProblem: problem)
+        recentMessages = Array((recentMessages + ["\(Date.now.formatted(date: .omitted, time: .standard))  \(problem ? "problem" : "note"): \(text)"]).suffix(100))
+        #if !TSJOEN_NO_HARNESS
+        if Harness.isActive { Checks.heard(text, problem: problem) }
+        #endif
+        withAnimation(Motion.move) { notices = Array((notices + [notice]).suffix(3)) }
+        Task {
+            try? await Task.sleep(for: .seconds(problem ? 8 : 4))
+            dismiss(notice)
+        }
+    }
+
+    func dismiss(_ notice: Notice) { withAnimation(Motion.move) { notices.removeAll { $0.id == notice.id } } }
+
+    // MARK: Every frame
+
+    private func update(_ frame: Frame) {
+        for deck in allDecks {
+            deck.update(frame)
+            // Half a minute of playing counts as played.
+            // A replay is not a new set.
+            if replay == nil, deck.playedSeconds > 30, let id = deck.track?.id, !playedTonight.contains(id) {
+                playedTonight.insert(id)
+                try? library?.markPlayed(id: id)
+                browser.reloadSets()
+            }
+        }
+        engineFrames = frame.snapshot.frames
+        mic.update(level: frame.snapshot.mic_level, ducking: frame.snapshot.talkover_db)
+        controllers.update(frame.time)
+        if let replay {
+            replay.update(frame.snapshot)
+        } else {
+            mixer.update()
+            assistant.update(frame.time)
+            gig.update(frame.time)
+        }
+        let s = frame.snapshot
+        sampler.update(s.samples)
+        let seconds = s.sample_rate > 0 ? (Double(s.recorded) / s.sample_rate).wholeOrZero : 0
+        if seconds != recordedSeconds { recordedSeconds = seconds }
+        // Not cleared by the first frames: a last reading of the old engine can still come in.
+        let resuming = recordingURL != nil && recordingResumesUntil.map { Date.now < $0 } == true
+        let recording = s.recorded > 0 || resuming
+        if isRecording != recording { isRecording = recording }
+        let percent = (s.load * 100).rounded() / 100
+        if abs(percent - load) >= 0.02 { load = percent }
+        if Int(s.xruns) != dropouts { dropouts = Int(s.xruns) }
+        keepRunning(allDecks.contains(where: \.isPlaying) || assistant.isAutomixing || mixer.active != nil)
+    }
+
+    /// While music plays or a mix runs, App Nap must not slow down the clock that drives transitions
+    /// and Automix. Idle sleep stays allowed: playing audio keeps the Mac awake by itself, and gig
+    /// mode asks for more when it counts.
+    private func keepRunning(_ busy: Bool) {
+        // Nothing to mix while all is quiet: the model may then run a few times a second.
+        if clock.isBusy != busy { clock.isBusy = busy }
+        guard busy != (runningActivity != nil) else { return }
+        if busy {
+            runningActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Playing music")
+        } else if let runningActivity {
+            ProcessInfo.processInfo.endActivity(runningActivity)
+            self.runningActivity = nil
+        }
+    }
+    @ObservationIgnored private var runningActivity: (any NSObjectProtocol)?
+
+    fileprivate func problem(_ message: String) {
+        if recordingURL != nil, message.contains("ecording") { recordingURL = nil }
+        // The engine could not open the microphone: the button must not stay on air.
+        if mic.isOn, message.contains("icrophone") { mic.couldNotOpen() }
+        tell(message, "exclamationmark.triangle.fill", problem: true)
+    }
+}
+
+/// Carries engine events from their background thread to the model.
+private final class EngineListener: PlayerListener, @unchecked Sendable {
+    private weak let model: AppModel?
+    init(model: AppModel) { self.model = model }
+
+    private func main(_ body: @escaping @MainActor (AppModel) -> Void) {
+        let model = model
+        DispatchQueue.main.async { if let model { MainActor.assumeIsolated { body(model) } } }
+    }
+    func connected(settings: MixerSettings, restored: Bool) { main { $0.connected(settings, restored: restored) } }
+    func lost() { main { $0.lost() } }
+    func outputChanged(output: OutputStatus) { main { $0.outputChanged(output) } }
+    func devicesChanged(devices: [DeviceInfo]) { main { $0.devicesChanged(devices) } }
+    func problem(message: String) { main { $0.problem(message) } }
+    func replaying(base: UInt64) { main { $0.replay?.replaying(base: base) } }
+    func replayed(settings: MixerSettings) { main { $0.replayed(settings) } }
+    func takenOver() { main { $0.replay?.takenOver() } }
+    func take(take: Take) { main { $0.replay?.received(take) } }
+    func grabbed(slot: UInt8, pcm: String, bpm: Double?) { main { $0.sampler.grabbed(Int(slot), pcm: pcm, bpm: bpm) } }
+}
+
+final class ScanProgress: ScanListener, Sendable {
+    private let report: @MainActor @Sendable (Int, Int) -> Void
+    init(_ report: @escaping @MainActor @Sendable (Int, Int) -> Void) { self.report = report }
+    func progress(done: UInt32, total: UInt32) {
+        DispatchQueue.main.async { [report] in MainActor.assumeIsolated { report(Int(done), Int(total)) } }
+    }
+}

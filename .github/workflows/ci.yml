@@ -1,0 +1,27 @@
+# Runs on GitHub after an upload: format, lints and license check (scripts/check.sh), and a full app build.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+# Third-party actions are pinned to full commit hashes, so a moved tag cannot change what runs here.
+permissions:
+  contents: read
+jobs:
+  test:
+    # Tsjoen DJ targets macOS 27: the Xcode 27 image runs macOS 27 on Apple Silicon.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-deny
+      - name: Make the tools visible to the project's own cargo home
+        run: mkdir -p .tools/cargo/bin && ln -s "$(which cargo-deny)" .tools/cargo/bin/
+      - run: scripts/check.sh
+      - run: scripts/build-app.sh release

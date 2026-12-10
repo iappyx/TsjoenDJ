@@ -1,0 +1,30 @@
+.DS_Store
+.tools/
+.build/
+build/
+target/
+macos/Generated/
+
+# Private notes and assistant files
+docs/
+CLAUDE.md
+INSTALLED-TOOLS.md
+resume-claude.sh
+.claude/
+
+# Tests and test tools stay private
+core/crates/*/tests/
+core/apps/*/tests/
+core/crates/*/examples/
+core/crates/*/src/tests.rs
+core/crates/*/src/**/*tests.rs
+core/apps/*/src/tests.rs
+core/apps/*/src/**/*tests.rs
+core/testkit/
+macos/Tests/
+macos/Journeys/
+macos/Sources/Tsjoen/Harness/
+scripts/test.sh
+scripts/journeys.sh
+scripts/drive.sh
+scripts/screenshots.sh
