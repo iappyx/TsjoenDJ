@@ -87,7 +87,7 @@ impl Onsets {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("onset/tests.rs");
 }

@@ -109,7 +109,7 @@ pub fn label_sections(
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("structure/tests.rs");
 }

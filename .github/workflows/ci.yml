@@ -1,4 +1,5 @@
-# Runs on GitHub after an upload: format, lints and license check (scripts/check.sh), and a full app build.
+# Runs on GitHub after an upload: format, lints and license check (scripts/check.sh), that `cargo test`
+# works on what is published (the test files themselves are kept private), and a full app build.
 name: CI
 on:
   push:
@@ -24,4 +25,6 @@ jobs:
       - name: Make the tools visible to the project's own cargo home
         run: mkdir -p .tools/cargo/bin && ln -s "$(which cargo-deny)" .tools/cargo/bin/
       - run: scripts/check.sh
+      - name: cargo test works on the published code
+        run: source scripts/env.sh && cd core && cargo test --workspace
       - run: scripts/build-app.sh release

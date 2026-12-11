@@ -166,7 +166,7 @@ impl Isolator {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("eq/tests.rs");
 }

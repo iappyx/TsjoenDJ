@@ -63,7 +63,7 @@ impl WavWriter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("wav/tests.rs");
 }

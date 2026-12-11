@@ -2,6 +2,8 @@
 
 # Tsjoen DJ
 
+*Tsjoen (say "choon") comes from the Frisian* tsjoene, *to do magic.*
+
 **A free, native Mac DJ app for your own music.** Two or four decks, a full mixer, effects and a sampler, with
 software that knows where the drop is, who is singing, and what mixes well next, and that takes a track apart into
 voice, drums and bass while it plays. And after the night, you can replay your set and fix what went wrong.

@@ -353,7 +353,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("history/tests.rs");
 }

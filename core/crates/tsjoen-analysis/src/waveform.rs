@@ -64,7 +64,7 @@ pub fn stem_waveform(mix: &[f32], voice: Option<&[f32]>, drums: &[f32], bass: &[
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("waveform/tests.rs");
 }

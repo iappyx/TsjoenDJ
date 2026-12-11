@@ -63,7 +63,7 @@ impl Library {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("mixable/tests.rs");
 }

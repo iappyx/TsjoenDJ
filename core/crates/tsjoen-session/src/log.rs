@@ -261,7 +261,7 @@ impl LogWriter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("log/tests.rs");
 }

@@ -54,7 +54,7 @@ pub fn energy(lufs: Option<f64>, onset_rate: f64, brightness: f64) -> u8 {
     (1.0 + 9.0 * (0.5 * loud + 0.3 * dense + 0.2 * bright)).round() as u8
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("tests.rs");
 }

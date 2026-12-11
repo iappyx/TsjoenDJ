@@ -56,7 +56,7 @@ pub fn voice_activity(samples: &[f32], sample_rate: f64) -> Vec<(f64, f64)> {
     phrases
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("voice/tests.rs");
 }

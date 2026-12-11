@@ -195,7 +195,7 @@ pub fn suggest(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 pub(crate) mod tests {
     include!("tests.rs");
 }

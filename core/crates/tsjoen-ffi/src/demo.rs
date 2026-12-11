@@ -267,7 +267,7 @@ pub fn write_demo_tracks(folder: &str) -> Result<Vec<DemoTrack>, CoreError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("demo/tests.rs");
 }

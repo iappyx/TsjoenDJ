@@ -875,7 +875,7 @@ fn recording_allowed(path: &Path) -> bool {
         && std::fs::symlink_metadata(path).is_err()
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("host/tests.rs");
 }

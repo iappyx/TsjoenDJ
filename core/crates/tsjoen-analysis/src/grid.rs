@@ -417,7 +417,7 @@ fn downbeat(bars: &[f64], onsets: &Onsets, beat_at: impl Fn(f64) -> f64, time_at
     (0..4).max_by(|a, b| votes[*a].total_cmp(&votes[*b])).unwrap_or(0) as f64
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("grid/tests.rs");
 }

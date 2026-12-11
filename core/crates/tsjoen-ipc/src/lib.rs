@@ -133,7 +133,7 @@ pub fn read_message<T: DeserializeOwned>(from: &mut impl Read) -> Result<T, IpcE
     Ok(postcard::from_bytes(&body)?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("tests.rs");
 }

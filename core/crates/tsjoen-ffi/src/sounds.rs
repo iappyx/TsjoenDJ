@@ -171,7 +171,7 @@ pub fn write_sounds(folder: &str) -> Result<Vec<BuiltInSound>, CoreError> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("sounds/tests.rs");
 }

@@ -99,7 +99,7 @@ impl KnobFilter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("filter/tests.rs");
 }

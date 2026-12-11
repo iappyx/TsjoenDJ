@@ -143,7 +143,7 @@ impl Beatgrid {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("beatgrid/tests.rs");
 }

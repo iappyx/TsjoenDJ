@@ -73,7 +73,7 @@ pub fn plan(
         .map(|(_, p)| p.tracks.iter().map(|i| pool[*i].id).chain([to.id]).collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("route/tests.rs");
 }

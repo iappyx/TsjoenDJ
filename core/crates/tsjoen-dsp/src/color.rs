@@ -96,7 +96,7 @@ impl ColorFx {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("color/tests.rs");
 }

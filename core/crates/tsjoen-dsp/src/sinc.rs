@@ -109,7 +109,7 @@ fn frame(source: &[f32], i: i64, frames: i64) -> Frame {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("sinc/tests.rs");
 }

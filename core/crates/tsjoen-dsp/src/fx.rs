@@ -611,7 +611,7 @@ fn gate(x: Frame, phase: f32, color: f32) -> Frame {
     [x[0] * g, x[1] * g]
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("fx/tests.rs");
 }

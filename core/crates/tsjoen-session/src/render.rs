@@ -231,12 +231,12 @@ impl Render {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("render/tests.rs");
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod resume_tests {
     include!("render/resume_tests.rs");
 }

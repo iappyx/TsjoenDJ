@@ -119,7 +119,7 @@ pub fn convert(frames: u64, from_rate: u32, to_rate: u32) -> u64 {
     snap((frames as f64 * f64::from(to_rate) / f64::from(from_rate)) as i64)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("replay/tests.rs");
 }

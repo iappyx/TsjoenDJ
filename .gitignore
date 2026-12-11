@@ -21,6 +21,7 @@ core/crates/*/src/**/*tests.rs
 core/apps/*/src/tests.rs
 core/apps/*/src/**/*tests.rs
 core/testkit/
+core/.cargo/
 macos/Tests/
 macos/Journeys/
 macos/Sources/Tsjoen/Harness/

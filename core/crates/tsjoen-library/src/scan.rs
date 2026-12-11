@@ -332,7 +332,7 @@ fn moved_from(path: &Path, tags: &Tags, candidates: &[(&str, &Known)]) -> Option
     (best > 0 && only).then_some(first)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("scan/tests.rs");
 }

@@ -194,7 +194,7 @@ pub fn snap(frame: i64) -> u64 {
     ((frame.max(0) + q / 2) / q * q) as u64
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("edit/tests.rs");
 }

@@ -57,7 +57,7 @@ impl Key {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("key/tests.rs");
 }

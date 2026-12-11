@@ -398,7 +398,7 @@ pub fn deck_letter(deck: u8) -> char {
     deck_name(deck)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tsjoen_tests))]
 mod tests {
     include!("set/tests.rs");
 }
