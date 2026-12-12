@@ -218,7 +218,13 @@ final class Deck {
         }
         player?.play(deck: id, on: !pauses)
     }
-    func cue(_ pressed: Bool) { player?.cue(deck: id, pressed: pressed) }
+    /// The engine still has the track before this one, or nothing: what it reports is not about this track.
+    private var isElsewhere: Bool { isPreparing || current.track_id != track?.id ?? 0 }
+
+    func cue(_ pressed: Bool) {
+        if pressed, isPreparing { return }
+        player?.cue(deck: id, pressed: pressed)
+    }
     func toggleSync() { player?.sync(deck: id, on: !isSynced) }
     /// Nudges held at the same time, by where they come from (keys, screen, controller, jog), so
     /// letting go of one keeps the others; the engine gets their sum.
@@ -318,7 +324,7 @@ final class Deck {
 
     /// Changes the grid, keeps it for good and makes the change undoable.
     func editGrid(_ name: String, library: Library?, _ change: (BeatGrid, Double) -> BeatGrid) {
-        guard let track, let details else { return }
+        guard let track, let details, !isElsewhere else { return }
         // Without a grid, start from the tempo the engine counts at, from the playhead.
         let old = details.grid
         let base = old ?? BeatGrid(sampleRate: current.sample_rate, points: [GridPoint(sample: position, beat: 0)], lastBpm: bpmWithoutGrid())
@@ -390,7 +396,7 @@ final class Deck {
 
     /// Plays a hot cue, or sets it at the playhead when the slot is empty.
     func hotCue(_ slot: Int, quantize: Bool, library: Library?) {
-        guard hotCues.indices.contains(slot) else { return }
+        guard hotCues.indices.contains(slot), !isElsewhere else { return }
         if hotCues[slot] != nil {
             player?.hotCue(deck: id, slot: UInt8(slot))
         } else {

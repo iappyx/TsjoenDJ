@@ -2,9 +2,10 @@
 // Mappings start on a page boundary, so casts to larger types are aligned.
 #![allow(clippy::cast_ptr_alignment)]
 use crate::MediaError;
-use memmap2::{MmapMut, MmapRaw};
+use memmap2::{MmapMut, MmapOptions, MmapRaw};
 use std::{
     fs::{File, OpenOptions},
+    os::unix::fs::FileExt,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -44,12 +45,15 @@ fn file_len(frames: usize) -> Option<u64> {
     u64::try_from(bytes).ok()
 }
 
-/// Creates a working file and fills it front to back.
+/// Creates a working file and fills it front to back. The audio goes in with ordinary writes:
+/// on a full disk those fail, while writing through a mapping would lose the audio in silence.
 pub struct PcmWriter {
     file: File,
+    /// The header only.
     map: MmapMut,
     frames: usize,
     written: usize,
+    failed: bool,
 }
 
 impl PcmWriter {
@@ -66,12 +70,14 @@ impl PcmWriter {
         }
         let file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
         file.set_len(len)?;
+        // Takes room for the header, so a full disk is noticed here.
+        file.write_all_at(&[0; HEADER], 0)?;
         // SAFETY: the file belongs to Tsjoen DJ; readers only look at the ready part.
-        let mut map = unsafe { MmapMut::map_mut(&file)? };
+        let mut map = unsafe { MmapOptions::new().len(HEADER).map_mut(&file)? };
         for (word, value) in [(W_RATE, u64::from(sample_rate)), (W_FRAMES, frames as u64), (W_MAGIC, MAGIC)] {
             map[word * 8..word * 8 + 8].copy_from_slice(&value.to_le_bytes());
         }
-        Ok(Self { file, map, frames, written: 0 })
+        Ok(Self { file, map, frames, written: 0, failed: false })
     }
 
     /// The length the file was made for, in frames (the announced length, capped).
@@ -79,20 +85,29 @@ impl PcmWriter {
         self.frames
     }
 
-    /// Appends interleaved stereo frames. Anything past the announced length is dropped.
-    pub fn write(&mut self, samples: &[f32]) {
+    /// Appends interleaved stereo frames. Anything past the announced length is dropped. Returns
+    /// false when the disk took no more; nothing is written after that.
+    pub fn write(&mut self, samples: &[f32]) -> bool {
         let n = (samples.len() / 2).min(self.frames - self.written);
-        let at = HEADER + self.written * 8;
-        for (dst, src) in self.map[at..at + n * 8].as_chunks_mut::<4>().0.iter_mut().zip(samples) {
-            dst.copy_from_slice(&src.to_le_bytes());
+        let part = &samples[..n * 2];
+        // SAFETY: plain numbers, read as the bytes they are made of; Macs are little-endian.
+        let bytes = unsafe { std::slice::from_raw_parts(part.as_ptr().cast::<u8>(), size_of_val(part)) };
+        if self.failed || self.file.write_all_at(bytes, (HEADER + self.written * 8) as u64).is_err() {
+            self.failed = true;
+            return false;
         }
         self.written += n;
         self.publish(self.written);
+        true
     }
 
     /// Marks the file complete with the frames that were written, which may be fewer than
-    /// announced, and gives the rest of the file back.
-    pub fn finish(self) {
+    /// announced, and gives the rest of the file back. Returns false, and leaves the file
+    /// incomplete, when the disk did not take all of it.
+    pub fn finish(self) -> bool {
+        if self.failed {
+            return false;
+        }
         // Readers that opened the file already never look past what is written, so shortening
         // it cannot hurt them.
         self.header(W_FRAMES).store(self.written as u64, Ordering::Release);
@@ -102,6 +117,7 @@ impl PcmWriter {
         if let Some(len) = file_len(written) {
             let _ = file.set_len(len);
         }
+        true
     }
 
     fn header(&self, word: usize) -> &AtomicU64 {

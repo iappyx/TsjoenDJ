@@ -49,7 +49,10 @@ final class Browser {
     /// Only tracks that mix well with what is playing.
     var matching: (bpm: Double, keyCode: String)? { didSet { search() } }
 
+    /// Most tracks that a search shows while typing. Without a search the list is whole.
     static let limit: UInt32 = 20_000
+    /// Whether there are more tracks than the list shows.
+    private(set) var isCut = false
 
     /// Tracks whose file changed, for the app to drop their waveform and decoded copy. It calls
     /// `library.clearStale` for the ones it dropped.
@@ -105,7 +108,7 @@ final class Browser {
         searching?.cancel()
         isCurrent = false
         let source = source
-        let request = (text: searchText, sort: sort, descending: descending, crate: crate, query: query, limit: Self.limit)
+        let request = (text: searchText, sort: sort, descending: descending, crate: crate, query: query, limit: query.allSatisfy(\.isWhitespace) ? .max : Self.limit)
         searching = Task {
             if delay > .zero {
                 try? await Task.sleep(for: delay)
@@ -139,6 +142,7 @@ final class Browser {
                 searchFailed = true
             }
             tracks = found
+            isCut = found.count >= Int(request.limit)
             revision += 1
             isCurrent = true
         }
@@ -253,6 +257,8 @@ final class Browser {
             return error.plain
         }
         changed([track])
+        // An unused entry for that same file is gone now.
+        reload()
         return nil
     }
 

@@ -29,7 +29,8 @@ pub(crate) struct Query {
 }
 
 fn range(column: &str, text: &str, sql: &mut String, params: &mut Vec<Value>) {
-    let num = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    // Many countries write 124,5.
+    let num = |s: &str| s.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite());
     let mut add = |op: &str, v: f64| {
         let _ = write!(sql, " AND t.{column} {op} ?");
         params.push(v.into());
@@ -167,7 +168,7 @@ fn filter(text: &str, crate_id: Option<i64>) -> Query {
 pub(crate) fn build(text: &str, sort: Sort, descending: bool, crate_id: Option<i64>, limit: u32) -> Query {
     let Query { sql: from, params } = filter(text, crate_id);
     let up = !descending;
-    // Each order has an index (see migrate5.sql) and is the same direction throughout, so the
+    // Each order has an index (see schema.sql) and is the same direction throughout, so the
     // index gives the rows in order. Empty values come last.
     let (index, order) = match sort {
         Sort::Manual if crate_id.is_some() => ("", "c.position, t.id"),

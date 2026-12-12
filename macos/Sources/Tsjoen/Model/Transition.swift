@@ -131,14 +131,19 @@ final class Mixer {
     @ObservationIgnored private unowned let model: AppModel
     var recipe: Recipe
     private(set) var active: Run?
+    /// The beat of the outgoing track at the last look, and when that was in seconds of uptime.
+    @ObservationIgnored private var lastSeen: (beat: Double, at: Double)?
 
     struct Run {
         let from: Deck
         let to: Deck
         let recipe: Recipe
-        /// Beat of the outgoing track at which it starts.
-        let start: Double
+        /// Beat of the outgoing track at which it starts. A loop or jump in that track moves it
+        /// along, so a transition goes on in musical time.
+        var start: Double
         var began = false
+        /// When the next track started, in seconds of uptime.
+        var beganAt = 0.0
         var progress = 0.0
         /// Bars until it starts.
         var countdown = 0
@@ -164,10 +169,16 @@ final class Mixer {
     /// The deck that plays and the one that could follow.
     var pair: (from: Deck, to: Deck)? {
         let playing = model.decks.filter { $0.isPlaying }
-        guard playing.count == 1, let from = playing.first, from.scene.beats != nil,
-            let to = model.decks.first(where: { $0 !== from && $0.isLoaded && !$0.isPreparing })
-        else { return nil }
+        guard playing.count == 1, let from = playing.first, from.scene.beats != nil else { return nil }
+        let ready = model.decks.filter { $0 !== from && $0.isLoaded && !$0.isPreparing }
+        // With four decks: rather a track that was not played yet.
+        guard let to = ready.first(where: isFresh) ?? ready.first else { return nil }
         return (from, to)
+    }
+
+    /// Not played yet, with enough left to play on.
+    func isFresh(_ deck: Deck) -> Bool {
+        deck.isLoaded && !deck.isPreparing && deck.remaining > 60 && deck.track.map { !model.playedTonight.contains($0.id) } == true
     }
 
     /// What speaks against a transition between these decks, starting at a beat of the old track
@@ -191,7 +202,12 @@ final class Mixer {
     /// Starts at the next multiple of `bars`, or cancels what is going on. Automix also avoids
     /// transitions that could work but probably do not sound good.
     func toggle(everyBars bars: Double = 4, automatic: Bool = false) {
-        if active != nil { return cancel() }
+        if active != nil {
+            cancel()
+            // Automix would start the same one again at once.
+            if !automatic { model.assistant.isAutomixing = false }
+            return
+        }
         guard let (from, to) = pair, let beat = from.currentBeat else { return }
         var recipe = recipe
         let unit = (recipe == .cut ? 1 : bars) * 4
@@ -207,6 +223,7 @@ final class Mixer {
             recipe = .blend
             if let last = from.lastBeat { start = max(min(start, ((last - recipe.bars * 4) / 4).rounded(.down) * 4), (beat / 4).rounded(.up) * 4) }
         }
+        lastSeen = nil
         active = Run(from: from, to: to, recipe: recipe, start: start)
         // The set log says which transition this was, for replaying the set.
         model.player?.mixStarted(recipe: UInt8(Recipe.allCases.firstIndex(of: recipe) ?? 0), from: UInt8(from.index), to: UInt8(to.index))
@@ -238,10 +255,47 @@ final class Mixer {
         active = nil
     }
 
+    /// Ends a transition that began, as if it had come to its end.
+    func settle() {
+        guard let run = active else { return }
+        guard run.began else { return cancel() }
+        finish(run)
+        apply(Recipe.Channel(fader: 1), to: run.from)
+    }
+
+    /// The DJ stopped the next track: the one before goes on as it was.
+    private func giveBack(_ run: Run) {
+        cancel()
+        model.assistant.isAutomixing = false
+        apply(Recipe.Channel(fader: 1), to: run.from)
+        (run.from.music, run.from.voice) = (run.before.outMusic, run.before.outVoice)
+        run.to.voice = run.before.inVoice
+        model.tell("Deck \(run.to.ink.letter) was stopped, so deck \(run.from.ink.letter) plays on.", "hand.raised.fill")
+    }
+
+    /// Keeps counting through a loop, a hot cue or a jump: those move `start` along.
+    private func follow(_ run: inout Run, _ beat: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        defer { lastSeen = (beat, now) }
+        guard let last = lastSeen else { return }
+        let expected = run.from.isPlaying ? (now - last.at) * run.from.bpm / 60 : 0
+        let jumped = beat - last.beat - expected
+        if abs(jumped) > 0.5, run.began || run.from.isLooping { run.start += jumped }
+    }
+
     func update() {
         guard var run = active else { return }
         guard run.from.isPlaying || run.began, let beat = run.from.currentBeat ?? run.to.currentBeat else { return cancel() }
+        if run.from.isPlaying {
+            follow(&run, beat)
+            if run.start != active?.start { active?.start = run.start }
+        }
         if !run.began {
+            if run.to.pauses {
+                model.tell("You started deck \(run.to.ink.letter) yourself, so the mix is yours.", "hand.raised.fill")
+                model.assistant.isAutomixing = false
+                return cancel()
+            }
             let left = run.start - beat
             let bars = (left / 4).rounded(.up).wholeOrZero
             if bars != run.countdown {
@@ -261,9 +315,11 @@ final class Mixer {
             if !run.to.isSynced { run.to.toggleSync() }
             run.to.togglePlay()
             run.began = true
+            run.beganAt = ProcessInfo.processInfo.systemUptime
             active = run
             return
         }
+        if !run.to.isPlaying, run.from.isPlaying, model.isConnected, ProcessInfo.processInfo.systemUptime - run.beganAt > 1 { return giveBack(run) }
         let p = run.from.isPlaying ? (beat - run.start) / (run.recipe.bars * 4) : 1
         let s = run.recipe.settings(min(max(p, 0), 1))
         // The engine smooths every control, so small steps at a calm rate sound the same as every
@@ -381,8 +437,29 @@ final class Assistant {
         didSet {
             guard isAutomixing != oldValue else { return }
             lastLoad = 0
+            (mayStart, queued, silentSince) = (isAutomixing, nil, nil)
+            if !isAutomixing { refusedAt = model.decks.first(where: \.isPlaying)?.track?.id }
             model.player?.automix(on: isAutomixing)
+            refresh()
         }
+    }
+    /// The track that played when the DJ switched Automix off: gig mode does not switch it on
+    /// again for that one.
+    @ObservationIgnored private(set) var refusedAt: Int64?
+    /// Automix starts from silence when it is switched on, and after a track that ended.
+    @ObservationIgnored private var mayStart = false
+    @ObservationIgnored private var silentSince: Double?
+    @ObservationIgnored private var endedByItself = false
+    /// What Automix put on a deck itself. It may have been played before.
+    @ObservationIgnored private var queued: Int64?
+    /// Tracks that could not be loaded; they are not tried again until the app is opened again.
+    @ObservationIgnored private var unreadable: Set<Int64> = []
+    /// What was played tonight, oldest first.
+    @ObservationIgnored private var played: [Int64] = []
+
+    func couldNotLoad(_ id: Int64) {
+        unreadable.insert(id)
+        refresh()
     }
     @ObservationIgnored private var key = ""
     @ObservationIgnored private var lastLook = 0.0
@@ -402,6 +479,7 @@ final class Assistant {
             basis = deck?.track
             refresh()
         }
+        played += model.playedTonight.subtracting(played)
         if isAutomixing { automix(time) }
     }
 
@@ -410,28 +488,54 @@ final class Assistant {
             suggestions = []
             return
         }
-        let skip = Array(model.playedTonight) + model.decks.compactMap { $0.track?.id }
+        let never = Array(unreadable) + model.decks.compactMap { $0.track?.id }
+        let skip = Array(model.playedTonight) + never
+        // When everything was played, Automix starts again with what was played longest ago.
+        let again = isAutomixing ? Array(played.suffix((played.count + 1) / 2)) + never : nil
         let direction = direction
         Task {
-            let found = await Task.detached(priority: .userInitiated) { (try? library.suggest(from: track.id, direction: direction, skip: skip, count: 12)) ?? [] }.value
+            let found = await Task.detached(priority: .userInitiated) { () -> [NextTrack] in
+                let fresh = (try? library.suggest(from: track.id, direction: direction, skip: skip, count: 12)) ?? []
+                guard fresh.isEmpty, let again else { return fresh }
+                return (try? library.suggest(from: track.id, direction: direction, skip: again, count: 12)) ?? []
+            }.value
             if basis?.id == track.id { withAnimation(Motion.move) { suggestions = found } }
         }
     }
 
     private func automix(_ time: Double) {
         guard model.mixer.active == nil else { return }
+        guard model.isConnected else { return silentSince = nil }
         let playing = model.decks.filter(\.isPlaying)
         if playing.isEmpty {
-            // Nothing plays: start what is there.
-            if let ready = model.decks.first(where: { $0.isLoaded && !$0.isPreparing && $0.remaining > 60 }) { ready.togglePlay() }
+            if mayStart || endedByItself {
+                // Nothing plays: start what is there.
+                if let ready = model.decks.first(where: model.mixer.isFresh) ?? model.decks.first(where: { $0.isLoaded && !$0.isPreparing && $0.remaining > 60 }) {
+                    ready.togglePlay()
+                }
+            } else if let since = silentSince {
+                // A moment, because an engine that restarts is silent too.
+                if time - since > 1 {
+                    isAutomixing = false
+                    model.tell("You stopped the music, so Automix is off.", "pause.circle")
+                }
+            } else {
+                silentSince = time
+            }
             return
         }
-        guard playing.count == 1, let from = playing.first, let next = model.decks.first(where: { $0 !== from }) else { return }
-        let used = next.track.map { model.playedTonight.contains($0.id) } ?? true
+        (mayStart, silentSince) = (false, nil)
+        endedByItself = playing.allSatisfy { $0.remaining <= 2 }
+        if playing.contains(where: { $0.track?.id == queued }) { queued = nil }
+        guard playing.count == 1, let from = playing.first else { return }
+        let others = model.decks.filter { $0 !== from }
+        guard let next = others.first(where: { $0.isPreparing }) ?? others.first(where: model.mixer.isFresh) ?? others.first(where: { !$0.isLoaded }) ?? others.first else { return }
+        let used = next.track.map { model.playedTonight.contains($0.id) && $0.id != queued } ?? true
         if used || !next.isLoaded {
             // Give the first track some time, so the suggestion follows the right one.
             if from.playedSeconds > 8, time - lastLoad > 5, let best = suggestions.first?.track {
                 lastLoad = time
+                queued = best.id
                 model.load(best, on: next)
             }
             return

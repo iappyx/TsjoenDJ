@@ -31,7 +31,18 @@ struct Places: Sendable {
     /// Decoded audio. Can be thrown away at any time.
     var working: URL { cache.appending(path: "working", directoryHint: .isDirectory) }
 
+    /// Throws away everything that was made from tracks; it is made again when needed.
+    func forgetTracks() {
+        for folder in [waveforms, working] {
+            for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
     func waveform(_ id: Int64) -> URL { waveforms.appending(path: "\(id).wave") }
+    /// What macOS heard in a track, kept by the worker next to its waveform. Must match the worker.
+    func hints(_ id: Int64) -> URL { waveforms.appending(path: "\(id).hints") }
 
     func prepare() throws {
         for folder in [support, engine, waveforms, working, samples] {

@@ -154,16 +154,16 @@ struct StemButtons: View {
         if deck.isLoaded {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    button("Voice", "music.mic", on: deck.voice, ready: ready, hint: deck.voice ? "Voice on. Click to mute the singing and keep the music\(keys.voice)." : "Voice off. Click to bring the singing back\(keys.voice).") { deck.toggleVoice() }
-                    button("Music", "pianokeys", on: deck.music, ready: ready, hint: deck.music ? "Music on. Click to mute everything but the separated parts." : "Music off. Click to bring the music back.") { deck.toggleMusic() }
+                    button("Voice", "music.mic", on: deck.voice, ready: ready, off: voiceHint, hint: deck.voice ? "Voice on. Click to mute the singing and keep the music\(keys.voice)." : "Voice off. Click to bring the singing back\(keys.voice).") { deck.toggleVoice() }
+                    button("Music", "pianokeys", on: deck.music, ready: ready, off: voiceHint, hint: deck.music ? "Music on. Click to mute everything but the separated parts." : "Music off. Click to bring the music back.") { deck.toggleMusic() }
                 }
                 .disabled(!ready)
                 .opacity(ready ? 1 : 0.4)
                 .overlay { if deck.isSeparating, !deck.hasVoice { ProgressView().controlSize(.mini) } }
-                .hint(ready ? nil : deck.isSeparating ? "The voice is being split from the music. Ready in a moment." : "Voice and music are not split for this track. Settings › Mixing can split every track you load.")
+                .hint(ready ? nil : voiceHint)
                 HStack(spacing: 4) {
-                    button("Drums", "metronome", on: deck.drums, ready: rhythm, hint: deck.drums ? "Drums on. Click to mute the drums." : "Drums off. Click to bring the drums back.") { press { deck.toggleDrums() } }
-                    button("Bass", "guitars", on: deck.bass, ready: rhythm, hint: deck.bass ? "Bass on. Click to mute the bass." : "Bass off. Click to bring the bass back.") { press { deck.toggleBass() } }
+                    button("Drums", "metronome", on: deck.drums, ready: rhythm, off: rhythmHint, hint: deck.drums ? "Drums on. Click to mute the drums." : "Drums off. Click to bring the drums back.") { press { deck.toggleDrums() } }
+                    button("Bass", "guitars", on: deck.bass, ready: rhythm, off: rhythmHint, hint: deck.bass ? "Bass on. Click to mute the bass." : "Bass off. Click to bring the bass back.") { press { deck.toggleBass() } }
                 }
                 .disabled(drumsBass.isReady && !rhythm)
                 .opacity(rhythm ? 1 : 0.4)
@@ -181,9 +181,14 @@ struct StemButtons: View {
     /// A button that is off can always be switched on again.
     private var ready: Bool { deck.canSwitchStems }
 
-    private var rhythm: Bool { drumsBass.isReady && deck.canSwitchDrumsBass }
+    /// Also without the model, for a track that was split before it was removed.
+    private var rhythm: Bool { deck.canSwitchDrumsBass }
 
     private var splitting: Bool { (deck.isSplittingDrumsBass && !deck.hasDrumsBass) || drumsBass.isBusy }
+
+    private var voiceHint: String {
+        deck.isSeparating ? "The voice is being split from the music. Ready in a moment." : "Voice and music are not split for this track. Settings › Mixing can split every track you load."
+    }
 
     private var rhythmHint: String {
         if !drumsBass.isReady {
@@ -196,11 +201,12 @@ struct StemButtons: View {
 
     /// Without the model, a press offers it instead.
     private func press(_ action: () -> Void) {
-        if drumsBass.isReady { action() } else { offering = true }
+        if rhythm || drumsBass.isReady { action() } else { offering = true }
     }
 
-    private func button(_ name: String, _ icon: String, on: Bool, ready: Bool, hint: String, _ action: @escaping () -> Void) -> some View {
-        LitButton("\(name), deck \(deck.ink.letter)", icon: icon, text: compact ? nil : name.uppercased(), on: on, tint: deck.ink.accent, height: 22, hint: ready ? hint : nil, press: action)
+    /// `off` says why a button that is not ready does nothing, or what a press offers.
+    private func button(_ name: String, _ icon: String, on: Bool, ready: Bool, off: String, hint: String, _ action: @escaping () -> Void) -> some View {
+        LitButton("\(name), deck \(deck.ink.letter)", icon: icon, text: compact ? nil : name.uppercased(), on: on, tint: deck.ink.accent, height: 22, hint: ready ? hint : off, press: action)
             .frame(width: compact ? 30 : 74)
     }
 }

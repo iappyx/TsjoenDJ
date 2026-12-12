@@ -216,6 +216,20 @@ final class Replay {
         model.pauseAll()
     }
 
+    /// The engine started over, or ended the replay by itself.
+    func interrupted() {
+        guard isPlaying || hands != .replay else { return }
+        // Music the DJ took over plays on; nobody would mix out of the replay's.
+        if hands == .replay {
+            for deck in model.allDecks where deck.isLoaded { model.player?.play(deck: UInt8(deck.index), on: false) }
+        }
+        isPlaying = false
+        hands = .replay
+        base = nil
+        pausesAfterTake = false
+        model.tell("The replay stopped because the sound had to start over. Press Play to go on from here.", "pause.circle.fill", problem: true)
+    }
+
     func togglePlay() { isPlaying ? pause() : play() }
 
     func seek(to frame: UInt64) {

@@ -27,6 +27,16 @@ func report(_ message: WorkerMessage) {
 
 struct DecodeError: LocalizedError {
     let errorDescription: String?
+    /// How it starts must match `Worker.diskFull` in the app.
+    static let noRoom = DecodeError(errorDescription: "There is no room on the disk. Make some room and load the track again.")
+}
+
+extension Error {
+    /// What went wrong in words, without the type names the bridge adds.
+    var words: String {
+        if let core = self as? CoreError, case .Message(let message) = core { return message }
+        return localizedDescription
+    }
 }
 
 /// How far a copy has come, shared between the copying thread and the one that watches it.
@@ -116,9 +126,8 @@ func decode(_ opened: AVAudioFile?, from source: URL, to pcm: String) throws {
         throw DecodeError(errorDescription: "This file contains no audio.")
     }
     guard let writer = tsj_pcm_create(pcm, UInt32(format.sampleRate), UInt64(length)) else {
-        throw DecodeError(errorDescription: "There is no room on the disk to decode this track.")
+        throw DecodeError.noRoom
     }
-    defer { tsj_pcm_finish(writer) }
     var interleaved = [Float](repeating: 0, count: Int(chunk) * 2)
     var announced = false
     while file.framePosition < length {
@@ -138,12 +147,14 @@ func decode(_ opened: AVAudioFile?, from source: URL, to pcm: String) throws {
             interleaved[i * 2] = left[i].isFinite ? left[i] : 0
             interleaved[i * 2 + 1] = right[i].isFinite ? right[i] : 0
         }
-        tsj_pcm_write(writer, interleaved, UInt64(n))
+        guard tsj_pcm_write(writer, interleaved, UInt64(n)) else { throw DecodeError.noRoom }
         if !announced {
             announced = true
             report(.opened(sampleRate: format.sampleRate, frames: length))
         }
     }
+    // Not after an error above: that would mark a broken file as complete.
+    guard tsj_pcm_finish(writer) else { throw DecodeError.noRoom }
 }
 
 /// Asks macOS what it hears. Without an answer our own beat tracker takes over.
@@ -264,7 +275,7 @@ do {
         report(.analysis(try analyze(pcm: pcm, waveform: waveform, hints: hints)))
     }
 } catch {
-    report(.failed(error.localizedDescription))
+    report(.failed(error.words))
     finish(1)
 }
 finish(0)

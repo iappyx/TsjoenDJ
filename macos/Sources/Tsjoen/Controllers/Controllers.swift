@@ -178,13 +178,15 @@ final class Controllers {
         }
     }
 
-    private func capture(_ m: MIDIMessage, for f: Function) {
+    private func capture(_ m: MIDIMessage, for f: Function, after before: (device: String, control: Control, at: Date)?) {
         if let d = learnDevice, d != m.device { return }
         // The fine half of a 14-bit control belongs to its coarse half, when that is a fader or knob
         // being learned or linked; otherwise it is a control of its own.
         if reader.isFineHalf(m) {
             let coarse = Control(channel: m.channel, kind: .control, number: m.number - 32)
-            if learnSeen[coarse] != nil || map(m.device).binding(for: coarse)?.function.style == .absolute { return }
+            // Both halves come together; one that comes alone is a control of its own.
+            let together = before.map { $0.device == m.device && $0.control == coarse && Date.now.timeIntervalSince($0.at) < 0.1 } == true
+            if learnSeen[coarse] != nil || (together && map(m.device).binding(for: coarse)?.function.style == .absolute) { return }
         }
         let control = Control(m)
         if guide != nil, let s = settling, s.control == control, s.device == m.device {
@@ -239,10 +241,11 @@ final class Controllers {
     #endif
 
     private func handle(_ m: MIDIMessage) {
+        let before = heard
         heard = (m.device, Control(m), .now)
         // While learning, the controller being set up is listened to; others keep playing.
         if let f = learning, learnDevice == nil || learnDevice == m.device {
-            capture(m, for: f)
+            capture(m, for: f, after: before)
             return
         }
         if guide != nil, let s = settling, s.control == Control(m), s.device == m.device {
@@ -254,7 +257,7 @@ final class Controllers {
             // Completes a 14-bit value of the coarse control.
             let coarse = Control(channel: m.channel, kind: .control, number: m.number - 32)
             if let b = map.binding(for: coarse), b.function.style == .absolute, b.function.deck.map({ $0 < 2 || model.showsFour }) ?? true {
-                setAbsolute(b, reader.position(m))
+                setAbsolute(b, reader.position(m, isFine: true))
             }
             return
         }

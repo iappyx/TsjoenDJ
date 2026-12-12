@@ -4,6 +4,8 @@ use tsjoen_core::Beatgrid;
 
 /// Systematic delay of `Onsets::near`, in ms, measured on synthetic kicks.
 const BIAS_MS: f64 = 0.4;
+/// A first downbeat up to this far before the start of the track is still the first one, in ms.
+const BEFORE_START_MS: f64 = 5.0;
 /// Beats between the anchors of a dynamic grid.
 const ANCHOR_EVERY: usize = 8;
 
@@ -153,6 +155,8 @@ fn constant_grid(onsets: &Onsets, mut line: Line, confidence: f64, bars: &[f64],
     // Beat 0 is the first downbeat in the track.
     let bar = line.period * 4.0;
     let first = line.at(offset).rem_euclid(bar);
+    // A track cut on its first kick may measure as a hair before its start.
+    let first = if bar - first < BEFORE_START_MS { first - bar } else { first };
     let grid = Beatgrid::constant(sr, (first - BIAS_MS) * sr / 1000.0, bpm)?;
     Some(GridFit { grid, bpm, confidence })
 }

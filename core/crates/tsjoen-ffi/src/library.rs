@@ -285,6 +285,12 @@ impl Library {
         self.store.save_analysis(id, &a).map_err(CoreError::new)
     }
 
+    /// A file that turned out not to be readable: `suggest` skips it at once. The next scan that
+    /// finds the file takes this back.
+    pub fn mark_missing(&self, id: i64) -> Result<()> {
+        self.store.mark_missing(id).map_err(CoreError::new)
+    }
+
     pub fn mark_failed(&self, id: i64) -> Result<()> {
         self.store.mark_failed(id).map_err(CoreError::new)
     }
@@ -426,17 +432,25 @@ impl Library {
             SetDirection::Hold => assistant::Direction::Hold,
             SetDirection::Up => assistant::Direction::Up,
         };
+        // Files on a drive that is not connected cannot be played.
+        let missing = self.store.missing().map_err(CoreError::new)?;
         let found = self
             .store
             .with_mixables(|all| {
                 let from = all.iter().find(|t| t.id == from)?;
+                let there: Vec<_>;
+                let all = if missing.is_empty() {
+                    all
+                } else {
+                    there = all.iter().filter(|t| !missing.contains(&t.id)).cloned().collect();
+                    &there
+                };
                 Some(assistant::suggest(from, all, direction, &assistant::Weights::default(), &skip, count as usize))
             })
             .map_err(CoreError::new)?
             .unwrap_or_default();
         let mut out = vec![];
         for s in found {
-            // Files on a drive that is not connected cannot be played.
             if let Some(track) = self.track(s.id)?.filter(|t| !t.missing) {
                 out.push(NextTrack { track, score: s.score, reasons: s.reasons });
             }
@@ -490,4 +504,9 @@ pub fn finish_restore(library: &str, backups: &str) -> Result<Option<String>> {
 #[uniffi::export]
 pub fn artwork(path: &str) -> Option<Vec<u8>> {
     lib::artwork(path.as_ref())
+}
+
+#[cfg(all(test, tsjoen_tests))]
+mod tests {
+    include!("library/tests.rs");
 }

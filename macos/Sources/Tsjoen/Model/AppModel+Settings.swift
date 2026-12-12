@@ -89,7 +89,7 @@ extension AppModel {
         return files.filter { $0.lastPathComponent.wholeMatch(of: /library \d{4}-\d{2}-\d{2}\.db/) != nil }.compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()
     }
 
-    private var inUse: Set<URL> { Set(allDecks.compactMap(\.pcm)) }
+    private var inUse: Set<URL> { Set(allDecks.compactMap(\.pcm)).union(replayFiles.values).union(partJobs.values.map(\.pcm)) }
 
     func cacheUsed() async -> Int64 { await Task.detached { [working] in working.used() }.value }
     func emptyCache() async { await Task.detached { [working, inUse] in working.empty(keeping: inUse) }.value }

@@ -30,49 +30,61 @@ pub struct SetLogInfo {
 #[uniffi::export]
 pub fn set_logs(folder: String) -> Vec<SetLogInfo> {
     let Ok(dir) = std::fs::read_dir(&folder) else { return vec![] };
-    let paths: Vec<PathBuf> =
-        dir.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "tsjlog")).collect();
-    let started: std::collections::HashSet<u64> =
-        paths.iter().filter_map(|p| p.file_stem()?.to_str()?.parse().ok()).collect();
-    let mut out: Vec<SetLogInfo> = paths
-        .into_iter()
-        .filter_map(|path| {
-            let log = Log::read(&path).ok()?;
-            if log.continues().is_some_and(|ms| started.contains(&ms)) {
-                return None;
-            }
-            let log = Log::read_set(&path).ok()?;
-            let mut loaded: [Option<i64>; tsjoen_core::DECKS] = [None; tsjoen_core::DECKS];
-            let mut tracks = vec![];
-            // Replays of other sets are not part of this one.
-            let mut replaying = false;
-            for e in &log.entries {
-                match &e.command {
-                    Command::Mark { mark: tsjoen_core::Mark::Replaying { on } } => replaying = *on,
-                    _ if replaying => {}
-                    Command::Load { deck, track } => loaded[*deck as usize % loaded.len()] = Some(track.track_id),
-                    Command::Play { deck, on: true } => {
-                        if let Some(id) = loaded[*deck as usize % loaded.len()].take()
-                            && tracks.last() != Some(&id)
-                        {
-                            tracks.push(id);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let edited = Edits::read(&path.with_extension("tsjset").join("edits.bin")).is_ok_and(|e| !e.is_empty());
-            (!tracks.is_empty()).then(|| SetLogInfo {
-                path: path.to_string_lossy().into_owned(),
-                started_ms: log.started_ms,
-                seconds: log.frames() as f64 / f64::from(log.sample_rate.max(1)),
-                tracks,
-                edited,
-            })
-        })
+    let mut out: Vec<SetLogInfo> = dir
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "tsjlog"))
+        .filter_map(|p| set_info(&p))
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.started_ms));
     out
+}
+
+/// The set of one log, with the logs next to it that go on with it. `None` without music, and
+/// for a log that is itself part of an earlier set.
+#[uniffi::export]
+pub fn set_log(path: String) -> Option<SetLogInfo> {
+    set_info(Path::new(&path))
+}
+
+/// Whether a log is part of the set of an earlier log next to it.
+#[uniffi::export]
+pub fn set_log_continues(path: String) -> bool {
+    let path = Path::new(&path);
+    tsjoen_session::log::continues(path).is_some_and(|ms| path.with_file_name(format!("{ms}.tsjlog")).exists())
+}
+
+fn set_info(path: &Path) -> Option<SetLogInfo> {
+    if set_log_continues(path.to_string_lossy().into_owned()) {
+        return None;
+    }
+    let log = Log::read_set(path).ok()?;
+    let mut loaded: [Option<i64>; tsjoen_core::DECKS] = [None; tsjoen_core::DECKS];
+    let mut tracks = vec![];
+    // Replays of other sets are not part of this one.
+    let mut replaying = false;
+    for e in &log.entries {
+        match &e.command {
+            Command::Mark { mark: tsjoen_core::Mark::Replaying { on } } => replaying = *on,
+            _ if replaying => {}
+            Command::Load { deck, track } => loaded[*deck as usize % loaded.len()] = Some(track.track_id),
+            Command::Play { deck, on: true } => {
+                if let Some(id) = loaded[*deck as usize % loaded.len()].take()
+                    && tracks.last() != Some(&id)
+                {
+                    tracks.push(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let edited = Edits::read(&path.with_extension("tsjset").join("edits.bin")).is_ok_and(|e| !e.is_empty());
+    (!tracks.is_empty()).then(|| SetLogInfo {
+        path: path.to_string_lossy().into_owned(),
+        started_ms: log.started_ms,
+        seconds: log.frames() as f64 / f64::from(log.sample_rate.max(1)),
+        tracks,
+        edited,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -571,7 +583,13 @@ impl SetSession {
         let t = r.story.transitions.get(index as usize).ok_or_else(not_ready)?;
         let bpm = if t.bpm > 0.0 { t.bpm } else { 120.0 };
         let frames = (bars * 4.0 * 60.0 / bpm * f64::from(r.story.sample_rate)) as i64;
-        let edit = set::move_transition(&r.version, &r.story, index as usize, frames).ok_or_else(not_ready)?;
+        let edit = set::move_transition(&r.version, &r.story, index as usize, frames).ok_or_else(|| {
+            CoreError::Message(if bars < 0.0 {
+                "This transition can’t start earlier: the new track can’t be loaded before that.".into()
+            } else {
+                "This transition can’t start later: the old deck gets its next track right after it.".into()
+            })
+        })?;
         inner.push(set::move_label(bars), edit)
     }
 
@@ -700,4 +718,9 @@ pub(crate) fn takes_over(c: &Command) -> bool {
             | Command::Grab { .. }
             | Command::Shutdown
     )
+}
+
+#[cfg(all(test, tsjoen_tests))]
+mod tests {
+    include!("session/tests.rs");
 }

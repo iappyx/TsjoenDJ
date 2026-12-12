@@ -1,6 +1,7 @@
 //! The music library: an SQLite database.
 //!
 //! Audio files are only ever read. The schema is in `schema.sql`.
+mod heal;
 mod history;
 mod mixable;
 mod query;
@@ -18,7 +19,7 @@ use std::{
 use tsjoen_analysis::Section;
 use tsjoen_core::{Beatgrid, HOT_CUES};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -26,6 +27,8 @@ pub enum LibraryError {
     Database(#[from] rusqlite::Error),
     #[error("this library was made by a newer version of Tsjoen DJ; update the app to open it")]
     TooNew,
+    #[error("this library was made by a test version of Tsjoen DJ from before 1.0.1, which can't be opened any more")]
+    TooOld,
     #[error("the file could not be read: {0}")]
     Io(#[from] std::io::Error),
     #[error("none of the files in this playlist could be found")]
@@ -165,20 +168,6 @@ fn to_json<T: serde::Serialize>(value: &T) -> Option<String> {
     serde_json::to_string(value).ok()
 }
 
-/// Version 3: the column after `bpm` is called `key_code`. Older libraries have another name for it.
-fn name_key_column(db: &Connection) -> rusqlite::Result<()> {
-    let old: String = db.query_row(
-        "SELECT name FROM pragma_table_info('tracks')
-         WHERE cid = 1 + (SELECT cid FROM pragma_table_info('tracks') WHERE name = 'bpm')",
-        [],
-        |r| r.get(0),
-    )?;
-    if old != "key_code" {
-        db.execute_batch(&format!("ALTER TABLE tracks RENAME COLUMN \"{old}\" TO key_code"))?;
-    }
-    Ok(())
-}
-
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         Self::setup(Connection::open(path)?)
@@ -196,22 +185,12 @@ impl Library {
         if version > SCHEMA_VERSION {
             return Err(LibraryError::TooNew);
         }
-        // Each step brings the library one version further; all of them or none.
-        // Version 3 is a rename in code, `name_key_column`.
-        let steps = [
-            include_str!("schema.sql"),
-            include_str!("migrate2.sql"),
-            "",
-            include_str!("migrate4.sql"),
-            include_str!("migrate5.sql"),
-        ];
-        let done = (version.max(0) as usize).min(steps.len());
+        if version > 0 && version < SCHEMA_VERSION {
+            return Err(LibraryError::TooOld);
+        }
         let tx = db.transaction()?;
-        for (i, step) in steps.iter().enumerate().skip(done) {
-            tx.execute_batch(step)?;
-            if i == 2 {
-                name_key_column(&tx)?;
-            }
+        if version == 0 {
+            tx.execute_batch(include_str!("schema.sql"))?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -374,11 +353,12 @@ impl Library {
     }
 
     /// Tracks to analyse: new ones first, then those done by an older version. `skip` are tracks in
-    /// use, whose grid must not change under the DJ.
+    /// use, whose grid must not change under the DJ. A track whose file changed waits for
+    /// `clear_stale`, or the analysis would go by what is kept of the old file.
     pub fn unanalyzed(&self, skip: &[i64], limit: u32) -> Result<Vec<TrackRow>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM tracks t WHERE abs(t.analysis_version) < {} AND t.missing = 0
-               AND t.id NOT IN ({}) ORDER BY abs(t.analysis_version), t.added DESC, t.id LIMIT ?1",
+               AND t.stale = 0 AND t.id NOT IN ({}) ORDER BY abs(t.analysis_version), t.added DESC, t.id LIMIT ?1",
             tsjoen_analysis::VERSION,
             skip.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
         );
@@ -387,10 +367,23 @@ impl Library {
         Ok(stmt.query_map([limit], row)?.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many tracks `unanalyzed` would return without a limit.
+    /// How many tracks wait for the analysis, with those that wait for `clear_stale`.
     pub fn waiting(&self) -> Result<u32> {
         let sql = "SELECT count(*) FROM tracks WHERE abs(analysis_version) < ?1 AND missing = 0";
         Ok(self.db().query_row(sql, [tsjoen_analysis::VERSION], |r| r.get(0))?)
+    }
+
+    /// A file that turned out not to be there. A scan that finds it takes this back.
+    pub fn mark_missing(&self, id: i64) -> Result<()> {
+        self.db().execute("UPDATE tracks SET missing = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Tracks whose file is not there.
+    pub fn missing(&self) -> Result<std::collections::HashSet<i64>> {
+        let db = self.db();
+        let mut stmt = db.prepare_cached("SELECT id FROM tracks WHERE missing = 1")?;
+        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn folders(&self) -> Result<Vec<PathBuf>> {

@@ -53,6 +53,8 @@ typedef struct TsjPcmWriter TsjPcmWriter;
 // Creates a working file; NULL when that fails.
 TsjPcmWriter *tsj_pcm_create(const char *path, uint32_t sample_rate, uint64_t frames);
 // Appends interleaved stereo frames.
-void tsj_pcm_write(TsjPcmWriter *writer, const float *samples, uint64_t frames);
+// False when the disk is full.
+bool tsj_pcm_write(TsjPcmWriter *writer, const float *samples, uint64_t frames);
 // Marks the file complete and frees the writer.
-void tsj_pcm_finish(TsjPcmWriter *writer);
+// False, and not complete, when the disk was full.
+bool tsj_pcm_finish(TsjPcmWriter *writer);

@@ -8,7 +8,7 @@ use tsjoen_core::{Command, MixerState};
 
 /// Bumped when messages or the snapshot change. A mismatch means the running engine belongs to
 /// another version of the app.
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 /// No message is anywhere near this large; anything bigger is garbage.
 const MAX_MESSAGE: usize = 64 << 20;
 
@@ -72,6 +72,12 @@ pub enum FromEngine {
     },
     /// Another app connected and took over; this connection ends now. Don't reconnect.
     Replaced,
+    /// The output moved to another sample rate, so the recording goes on in this new file.
+    RecordingContinues {
+        path: std::path::PathBuf,
+    },
+    /// The engine stopped a replay or a take by itself.
+    ReplayStopped,
 }
 
 /// An output device as Core Audio knows it.

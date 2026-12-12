@@ -22,6 +22,9 @@ pub enum Edit {
     Replace { from: u64, to: u64, with: Vec<Entry> },
     /// Takes out the time from `from` to `to` and everything in it; later commands come earlier.
     Cut { from: u64, to: u64 },
+    /// Takes out the time from `from` to `to`, such as a silence; what was done in it is done at
+    /// once, at `from`.
+    Squeeze { from: u64, to: u64 },
 }
 
 /// An edit with the words that describe it, for the undo menu.
@@ -160,6 +163,12 @@ impl Version {
                     if e.frame >= to {
                         e.frame -= len;
                     }
+                }
+            }
+            Edit::Squeeze { from, to } => {
+                let (from, to) = (snap(*from as i64), snap(*to as i64));
+                for (_, e) in &mut self.entries {
+                    e.frame = if e.frame >= to { e.frame - to.saturating_sub(from) } else { e.frame.min(from) };
                 }
             }
         }

@@ -105,17 +105,17 @@ private final class Sink {
 
     var isFull: Bool { written >= frames }
 
-    private func write(_ samples: UnsafePointer<Float>, _ count: Int) {
+    private func write(_ samples: UnsafePointer<Float>, _ count: Int) throws {
         let n = min(count, frames - written)
         guard n > 0 else { return }
-        tsj_pcm_write(writer, samples, UInt64(n))
+        guard tsj_pcm_write(writer, samples, UInt64(n)) else { throw DecodeError.noRoom }
         written += n
     }
 
     /// Takes `count` frames at 44.1 kHz, interleaved stereo; `nil` at the end.
     func take(_ samples: UnsafePointer<Float>?, _ count: Int) throws {
         guard let converter else {
-            if let samples { write(samples, count) }
+            if let samples { try write(samples, count) }
             return
         }
         var given = samples == nil
@@ -150,15 +150,15 @@ private final class Sink {
                 interleaved[i * 2] = ch[0][i]
                 interleaved[i * 2 + 1] = ch[1][i]
             }
-            write(interleaved, n)
+            try write(interleaved, n)
             if status != .haveData || n == 0 { break }
         }
     }
 
     /// Pads with silence where rate conversion came out a frame short.
-    func finish() {
+    func finish() throws {
         let zeros = [Float](repeating: 0, count: 8192)
-        while written < frames { write(zeros, min(4096, frames - written)) }
+        while written < frames { try write(zeros, min(4096, frames - written)) }
     }
 }
 
@@ -237,7 +237,8 @@ struct StemSplitter {
                     for k in 1..<bins { magnitudes[(f * bins + k) * 2 + c] = (re[k] * re[k] + im[k] * im[k]).squareRoot() / 2 }
                 }
             }
-            let masks = try network.masks(magnitudes)
+            // The GPU's buffers of a piece go before the next one; a long mix has hundreds of pieces.
+            let masks = try autoreleasepool { try network.masks(magnitudes) }
             for (s, mask) in [masks.drums, masks.bass].enumerated() {
                 for f in 0..<Self.frames {
                     for c in 0..<2 {
@@ -278,7 +279,7 @@ struct StemSplitter {
         }
         for sink in sinks {
             try sink.take(nil, 0)
-            sink.finish()
+            try sink.finish()
         }
     }
 }
@@ -298,13 +299,12 @@ func separateStems(_ pcm: String, drums: String, bass: String, model: String) th
     let checkpoint = try Checkpoint(index: folder.appending(path: "model.index"), data: folder.appending(path: "model.data-00000-of-00001"))
     let splitter = StemSplitter(network: try StemNetwork(checkpoint))
     guard let d = tsj_pcm_create(drums, rate, frames), let b = tsj_pcm_create(bass, rate, frames) else {
-        throw DecodeError(errorDescription: "There is no room on the disk to separate drums and bass.")
+        throw DecodeError.noRoom
     }
     // Finishing would mark a half-made file as complete, so on failure they are left as they are.
     try splitter.split(samples, frames: Int(frames), rate: Double(rate), drums: d, bass: b) {
         report(.opened(sampleRate: Double(rate), frames: Int64(frames)))
     }
-    tsj_pcm_finish(d)
-    tsj_pcm_finish(b)
+    guard tsj_pcm_finish(d), tsj_pcm_finish(b) else { throw DecodeError.noRoom }
     report(.decoded)
 }

@@ -74,6 +74,23 @@ struct AssistantView: View {
     }
 
     private var footer: some View {
+        MixControls(model: model)
+            .padding(10)
+            .overlay(alignment: .top) { Ink.hairline.frame(height: 1) }
+    }
+}
+
+/// The Mix button with its transitions, and Automix.
+struct MixControls: View {
+    @Bindable var assistant: Assistant
+    @Bindable var mixer: Mixer
+
+    init(model: AppModel) {
+        assistant = model.assistant
+        mixer = model.mixer
+    }
+
+    var body: some View {
         HStack(spacing: 8) {
             mixButton
             PressButton(
@@ -90,9 +107,8 @@ struct AssistantView: View {
             }
             .accessibilityAddTraits(assistant.isAutomixing ? .isSelected : [])
         }
-        .padding(10)
-        .overlay(alignment: .top) { Ink.hairline.frame(height: 1) }
     }
+
 
     private var mixButton: some View {
         let to = mixer.active?.to ?? mixer.pair?.to
@@ -171,7 +187,7 @@ private struct SuggestionRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .draggable(URL(fileURLWithPath: next.track.path))
+        .draggable(URL(fileURLWithPath: next.track.path, isDirectory: false))
         .hint("\(next.track.artist). \(next.reasons.joined(separator: ", ")). Click to load on deck \(model.freeDeck.ink.letter); drag or right-click for another deck.")
         .contextMenu { ForEach(model.decks, id: \.index) { deck in Button("Load on Deck \(deck.ink.letter)") { model.load(next.track, on: deck) } } }
         .accessibilityLabel("\(next.track.title) by \(next.track.artist). \(next.reasons.joined(separator: ", ")). Fit \(Int(next.score * 100)) percent")

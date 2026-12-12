@@ -48,6 +48,11 @@ impl Library {
         Ok(f(cache.as_deref().unwrap_or_default()))
     }
 
+    /// Reads the analysed tracks again at the next use. Not while the database is locked.
+    pub(crate) fn forget_mixables(&self) {
+        *self.mixables.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// Updates one track after its analysis changed.
     pub(crate) fn refresh_mixable(&self, id: i64) -> Result<()> {
         let mut cache = self.mixables.lock().unwrap_or_else(PoisonError::into_inner);

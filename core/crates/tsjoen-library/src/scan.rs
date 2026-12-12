@@ -1,5 +1,5 @@
 //! Finds audio files and reads their tags.
-use crate::{Library, LibraryError, Result, now};
+use crate::{Library, LibraryError, Result, heal, now};
 use lofty::{
     file::{AudioFile, TaggedFileExt},
     picture::PictureType,
@@ -7,7 +7,7 @@ use lofty::{
 };
 use rusqlite::{OptionalExtension, params};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -85,6 +85,12 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
     }
 }
 
+/// Once each, also when one folder is inside another.
+fn once(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    files.into_iter().filter(|f| seen.insert(f.clone())).collect()
+}
+
 fn is_audio(path: &Path) -> bool {
     path.extension().is_some_and(|x| EXTENSIONS.iter().any(|e| x.eq_ignore_ascii_case(e)))
 }
@@ -102,21 +108,25 @@ impl Library {
         Ok(())
     }
 
-    /// Adds files and folders. Returns the ids of the files that were named directly.
+    /// Adds files and folders. Returns the ids of the files, also of those in the folders.
     pub fn import(&self, paths: &[PathBuf], progress: &dyn Fn(Progress)) -> Result<Vec<i64>> {
         let mut files = vec![];
         for p in paths {
             if p.is_dir() {
                 self.add_folder(p)?;
+                let first = files.len();
                 collect(p, &mut files, 0);
+                files[first..].sort();
             } else if is_audio(p) {
                 files.push(p.clone());
             }
         }
+        let files = once(files);
         self.add_files(&files, progress)?;
+        self.join_duplicates(&files)?;
         let db = self.db();
         let mut find = db.prepare("SELECT id FROM tracks WHERE path = ?1")?;
-        Ok(paths.iter().filter_map(|p| find.query_row([p.to_string_lossy()], |r| r.get(0)).ok()).collect())
+        Ok(files.iter().filter_map(|p| find.query_row([p.to_string_lossy()], |r| r.get(0)).ok()).collect())
     }
 
     /// Looks for new, changed and missing files in all folders.
@@ -125,6 +135,7 @@ impl Library {
         for f in self.folders()? {
             collect(&f, &mut files, 0);
         }
+        let files = once(files);
         self.add_files(&files, progress)?;
         let known: Vec<(i64, String)> = {
             let db = self.db();
@@ -136,21 +147,38 @@ impl Library {
             self.db()
                 .execute("UPDATE tracks SET missing = ?2 WHERE id = ?1 AND missing != ?2", params![id, missing])?;
         }
-        Ok(())
+        self.join_duplicates(&files)
     }
 
     /// Points a track at another file, for a file that was moved or renamed. Everything the DJ
-    /// knows about the track stays. A file with other contents is treated as changed.
+    /// knows about the track stays. A file with other contents is treated as changed. When the
+    /// file is in the library as a track the DJ never used, that one goes.
     pub fn relocate(&self, id: i64, to: &Path) -> Result<()> {
         let (size, modified) = stat(to).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
         let path = to.to_string_lossy();
         let mut db = self.db();
         let tx = db.transaction()?;
-        let other: Option<i64> = tx
-            .query_row("SELECT id FROM tracks WHERE path = ?1 AND id != ?2", params![path, id], |r| r.get(0))
-            .optional()?;
-        if other.is_some() {
-            return Err(LibraryError::AlreadyInLibrary);
+        let other = {
+            let mut stmt = tx.prepare("SELECT id, path FROM tracks WHERE id != ?1 AND (path = ?2 OR size = ?3)")?;
+            let rows =
+                stmt.query_map(params![id, path, size], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            let me = heal::identity(to);
+            // By its name, or the same file under another spelling of it.
+            rows.iter()
+                .find(|(_, p)| *p == path)
+                .or_else(|| rows.iter().find(|(_, p)| me.is_some() && heal::identity(Path::new(p)) == me))
+                .map(|(id, _)| *id)
+        };
+        if let Some(other) = other {
+            if !heal::is_untouched(&tx, other)? {
+                return Err(LibraryError::AlreadyInLibrary);
+            }
+            heal::take_over(&tx, id, other)?;
+            tx.commit()?;
+            drop(db);
+            self.forget_mixables();
+            return Ok(());
         }
         let same: Option<bool> = tx
             .query_row(
@@ -267,8 +295,9 @@ impl Library {
         {
             // A file that changed is analysed again; cues and a grid the DJ made stay, flagged.
             let mut upsert = tx.prepare_cached(&format!(
-                "INSERT INTO tracks (path, size, modified, title, artist, album, genre, duration, added)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO tracks (id, path, size, modified, title, artist, album, genre, duration, added)
+                 VALUES (1 + max((SELECT coalesce(max(id), 0) FROM tracks), (SELECT max(floor) FROM track_ids)),
+                   ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(path) DO UPDATE SET size = ?2, modified = ?3, title = ?4, artist = ?5, album = ?6,
                    genre = ?7, duration = ?8, missing = 0, {CHANGED}"
             ))?;
@@ -297,7 +326,7 @@ impl Library {
 }
 
 /// What `UPDATE tracks SET …` does to a track whose file changed.
-const CHANGED: &str = "analysis_version = 0, stale = 1,
+pub(crate) const CHANGED: &str = "analysis_version = 0, stale = 1,
     check_cues = (check_cues OR grid_locked = 1 OR EXISTS (SELECT 1 FROM cues WHERE track_id = tracks.id))";
 
 /// A track as the scan sees it.

@@ -122,15 +122,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        if model.decks.contains(where: \.isPlaying), !Harness.isActive, !model.relaunchAfterQuit {
+        var keepsPlaying = false
+        if model.allDecks.contains(where: \.isPlaying), !Harness.isActive, !model.relaunchAfterQuit {
             let alert = NSAlert()
-            alert.messageText = "Stop the music?"
-            alert.informativeText = "A track is still playing. Quitting Tsjoen DJ stops it."
-            alert.addButton(withTitle: "Keep Playing")
+            alert.messageText = "Keep the music playing?"
+            // A replay is driven by the app, so it can't go on without it.
+            let canKeep = model.replay == nil
+            alert.informativeText = canKeep ? model.quitNote : "A set is being replayed. Quitting Tsjoen DJ stops it."
+            if canKeep { alert.addButton(withTitle: "Quit and Keep Playing") }
             alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
-            if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            let choice = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            let stop = canKeep ? 1 : 0
+            if choice > stop || choice < 0 { return .terminateCancel }
+            keepsPlaying = choice < stop
         }
-        model.quit()
+        model.quit(keepsPlaying: keepsPlaying)
         if model.relaunchAfterQuit { Self.openAgainOnceQuit() }
         return .terminateNow
     }

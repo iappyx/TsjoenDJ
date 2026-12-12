@@ -116,15 +116,15 @@ final class SamplerModel {
     }
 
     /// Puts any audio file on a pad. It is decoded once and kept, so the original may move.
-    func load(_ source: URL, on i: Int, name: String? = nil) async {
+    func load(_ source: URL, on i: Int, bank target: Int? = nil, name: String? = nil) async {
         guard (0..<Self.size).contains(i) else { return }
         // The bank may change while the file is decoded; the sound goes where it was dropped.
-        let b = bank
+        let b = target ?? bank
         let pcm = "\(UUID().uuidString.prefix(8)).pcm"
-        let target = folder.appending(path: pcm)
-        let wave = target.deletingPathExtension().appendingPathExtension("wave")
+        let file = folder.appending(path: pcm)
+        let wave = file.deletingPathExtension().appendingPathExtension("wave")
         var problem: String?
-        for await message in Worker.run(source: source.path, pcm: target, waveform: wave, analyze: false, urgent: true) {
+        for await message in Worker.run(source: source.path, pcm: file, waveform: wave, analyze: false, urgent: true) {
             if case .failed(let reason) = message { problem = reason }
         }
         try? FileManager.default.removeItem(at: wave)
@@ -144,7 +144,7 @@ final class SamplerModel {
         Task {
             let made = await Task.detached { (try? writeSounds(folder: sources.path)) ?? [] }.value
             bank = 0
-            for (i, sound) in made.prefix(8).enumerated() { await load(URL(fileURLWithPath: sound.file), on: i, name: sound.name) }
+            for (i, sound) in made.prefix(8).enumerated() { await load(URL(fileURLWithPath: sound.file), on: i, bank: 0, name: sound.name) }
             isPreparing = false
         }
     }

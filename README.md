@@ -20,6 +20,7 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
 **The music keeps playing**
 - The sound runs in a program of its own. If the app crashes, the music goes on; if the sound engine crashes, it is
   started again where it was
+- Quit the app and keep the music playing, if you like. Open it again and it takes over where the music is
 - Music moves to another output when your audio device disappears
 - Gig mode keeps your Mac awake, stops background work, shows the health of your set, and steps in when nothing is
   lined up. It has a panic button

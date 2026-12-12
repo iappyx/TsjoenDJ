@@ -87,6 +87,12 @@ final class Microphone {
         }
     }
 
+    func switchOff() {
+        guard isOn else { return }
+        isOn = false
+        send()
+    }
+
     /// The engine found no microphone, or could not open it.
     func couldNotOpen() {
         isOn = false

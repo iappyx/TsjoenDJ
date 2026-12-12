@@ -4,7 +4,8 @@ use std::{
     fmt::Write,
     path::{Path, PathBuf},
 };
-use tsjoen_core::{Command, DECKS, MixerState, SyncMode};
+use tsjoen_core::{Command, DECKS, Mark, MixerState, SyncMode};
+use tsjoen_engine::QUANTUM;
 
 /// A set log and the folder next to it with its edits.
 pub struct SetFile {
@@ -74,7 +75,7 @@ pub fn first_difference(a: &Version, b: &Version) -> u64 {
     [a.entries.get(same), b.entries.get(same)].into_iter().flatten().map(|(_, e)| e.frame).min().unwrap_or(u64::MAX)
 }
 
-/// Commands at `at` that put everything the new commands changed back to how `version` has it,
+/// Commands just before `at`, so the set's own at `at` still count, that put everything the new commands changed back to how `version` has it,
 /// so the rest of the set goes on as it was played.
 fn hand_back(version: &Version, trace: &Trace, at: u64, before: u64, new: &[Entry], sources: &Sources) -> Vec<Entry> {
     let mut theirs = MixerState::default();
@@ -136,9 +137,28 @@ fn hand_back(version: &Version, trace: &Trace, at: u64, before: u64, new: &[Entr
             out.push(Command::Eject { deck: i as u8 });
         }
     }
+    // A deck keeps the speed that sync gave it, so without sync it gets its own back.
+    if let Some(p) = trace.points.iter().rev().find(|p| p.frame <= at) {
+        for (i, (t, o)) in theirs.decks.iter().zip(&ours.decks).enumerate() {
+            if t.sync == SyncMode::Off && o.sync != SyncMode::Off && p.decks[i].rate > 0.0 {
+                out.push(Command::Tempo { deck: i as u8, ratio: f64::from(p.decks[i].rate) });
+            }
+        }
+    }
+    let before = at.saturating_sub(QUANTUM as u64);
+    let mut out: Vec<Entry> = out.into_iter().map(|command| Entry { frame: before, command }).collect();
     // Decks whose place in the track the new commands changed go back to where they were.
-    out.extend(cue.setup.iter().filter(|c| matches!(c, Command::Restore { deck, .. } if touched(*deck))).cloned());
-    out.into_iter().map(|command| Entry { frame: cue.frame, command }).collect()
+    for c in &cue.setup {
+        if let Command::Restore { deck, playing, .. } = c
+            && touched(*deck)
+        {
+            if !playing {
+                out.push(Entry { frame: at, command: Command::Play { deck: *deck, on: false } });
+            }
+            out.push(Entry { frame: at, command: c.clone() });
+        }
+    }
+    out
 }
 
 /// The edit for a take: what the DJ played from `from` to `to` replaces the set there, and the
@@ -152,7 +172,8 @@ pub fn take(version: &Version, trace: &Trace, from: u64, to: u64, played: Vec<En
 }
 
 /// Moves a transition `frames` earlier (negative) or later: the commands of both decks and the
-/// crossfader from the moment the new track started until the old one was gone.
+/// crossfader from the moment the new track started until the old one was gone. `None` when the
+/// tracks before or after it leave no room.
 pub fn move_transition(version: &Version, story: &Story, index: usize, frames: i64) -> Option<Edit> {
     let t = story.transitions.get(index)?;
     let (a, b) = (story.plays.get(t.from)?, story.plays.get(t.to)?);
@@ -163,13 +184,45 @@ pub fn move_transition(version: &Version, story: &Story, index: usize, frames: i
         .rev()
         .find(|(_, e)| e.frame <= t.start && matches!(e.command, Command::Play { deck, on: true } if deck == b.deck))
         .map_or(t.start, |(_, e)| e.frame);
+    let by = frames.unsigned_abs();
+    let (mut ready, mut gone) = (start, t.end);
+    if frames < 0 {
+        // Getting the new track ready comes along when it would come too late otherwise.
+        let before = |e: &&Entry| e.command.deck() == Some(b.deck) && e.frame < start;
+        let entries = || version.entries.iter().map(|(_, e)| e).filter(before);
+        let load = entries().rev().find(|e| matches!(e.command, Command::Load { .. })).map_or(start, |e| e.frame);
+        if entries().any(|e| e.frame >= start.saturating_sub(by)) {
+            let free = story.plays.iter().filter(|p| p.deck == b.deck && p.end <= start).map(|p| p.end).max();
+            if load < by + free.unwrap_or(0) {
+                return None;
+            }
+            ready = load;
+        }
+    } else {
+        // What was done with the old deck right after it stays after it.
+        while let Some((_, e)) = version
+            .entries
+            .iter()
+            .find(|(_, e)| e.command.deck() == Some(a.deck) && e.frame > gone && e.frame <= gone + by)
+        {
+            if matches!(e.command, Command::Load { .. } | Command::Eject { .. } | Command::Play { on: true, .. }) {
+                return None;
+            }
+            gone = e.frame;
+        }
+    }
     let ids = version
         .entries
         .iter()
-        .filter(|(_, e)| e.frame >= start && e.frame <= t.end)
         .filter(|(_, e)| match e.command.deck() {
-            Some(d) => d == a.deck || d == b.deck,
-            None => matches!(e.command, Command::Crossfader { .. } | Command::Fx { .. } | Command::Mark { .. }),
+            Some(d) if d == a.deck => e.frame >= start && e.frame <= gone,
+            Some(d) if d == b.deck => e.frame >= ready && e.frame <= t.end,
+            Some(_) => false,
+            None => {
+                e.frame >= start
+                    && e.frame <= t.end
+                    && matches!(e.command, Command::Crossfader { .. } | Command::Fx { .. } | Command::Mark { .. })
+            }
         })
         .map(|(id, _)| *id)
         .collect();
@@ -186,7 +239,8 @@ pub struct MixStep {
 }
 
 /// Puts a transition of the Mix button in place of the one that was played. `steps` are evenly
-/// spread over `frames`, from the moment the new track was first heard.
+/// spread over `frames`, from the moment the new track was first heard. The set takes over again
+/// when both transitions are done.
 pub fn replace_transition(
     version: &Version,
     trace: &Trace,
@@ -200,6 +254,9 @@ pub fn replace_transition(
     let (a, b) = (story.plays.get(t.from)?.deck, story.plays.get(t.to)?.deck);
     let from = snap(t.start as i64);
     let to = from + frames.max(1);
+    // Long enough for the sound of the old track to fade.
+    let over = (to + u64::from(version.sample_rate) / 2).max(t.end);
+    let end = trace.points.iter().map(|p| p.frame).find(|f| *f >= over).unwrap_or_else(|| snap(over as i64));
     let mut state = MixerState::default();
     for (_, e) in version.entries.iter().take_while(|(_, e)| e.frame < from) {
         state.apply(&e.command);
@@ -213,6 +270,9 @@ pub fn replace_transition(
         Entry { frame: from, command: Command::Sync { deck: b, mode: SyncMode::Beat } },
         Entry { frame: from, command: Command::Play { deck: b, on: true } },
     ];
+    if state.crossfader != 0.5 {
+        with.push(Entry { frame: from, command: Command::Crossfader { position: 0.5 } });
+    }
     let mut last: Option<MixStep> = None;
     for (i, s) in steps.iter().enumerate() {
         let frame = snap((from + frames * i as u64 / steps.len().max(1) as u64) as i64);
@@ -244,10 +304,27 @@ pub fn replace_transition(
         last = Some(*s);
     }
     with.push(Entry { frame: to, command: Command::Play { deck: a, on: false } });
-    let back = hand_back(version, trace, to, from, &with, sources);
-    with.extend(back.into_iter().filter(|e| e.command.deck() != Some(a)));
-    let end = to.max(t.end);
-    Some(Edit::Replace { from, to: end + 1, with })
+    // What else the DJ did meanwhile stays.
+    let others =
+        version.entries.iter().map(|(_, e)| e).filter(|e| e.frame >= from && e.frame < end).filter(|e| {
+            match e.command.deck() {
+                Some(d) => d != a && d != b,
+                None => !matches!(
+                    e.command,
+                    Command::Crossfader { .. }
+                        | Command::Fx { .. }
+                        | Command::FxAssign { .. }
+                        | Command::Mark { mark: Mark::MixStarted { .. } | Mark::MixEnded | Mark::MixStopped }
+                ),
+            }
+        });
+    let others: Vec<Entry> = others.cloned().collect();
+    let mut back = hand_back(version, trace, end, from, &with, sources);
+    // The other decks never left the set.
+    back.retain(|e| e.command.deck().is_none_or(|d| d == a || d == b));
+    with.extend(others);
+    with.extend(back);
+    Some(Edit::Replace { from, to: end, with })
 }
 
 /// When someone sings around a transition, so a Mix button transition put in its place can hand

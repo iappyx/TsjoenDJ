@@ -22,7 +22,11 @@ extension AppModel {
             tell("“\(track.title)” can’t be loaded: \(error.plain)", "exclamationmark.triangle.fill", problem: true)
             return
         }
+        // The file changed since: nothing made from the old one is of use.
+        if (try? library.stale())?.contains(track.id) == true { browser.onStale?([track.id]) }
         loads[deck.index]?.cancel()
+        // The working file of the track before is not this one's.
+        deck.pcm = nil
         deck.show(track, details)
         deck.isPreparing = true
         deck.isAnalyzing = !track.analyzed
@@ -54,6 +58,7 @@ extension AppModel {
         let start = max(details.grid?.points.first?.sample ?? 0, 0)
         func send(_ pcm: URL) {
             deck.pcm = pcm
+            dropUnusedJobs()
             // Hot cues set while the track was on its way are in the deck's details by now.
             let latest = deck.track?.id == track.id ? deck.details ?? details : details
             player?.load(deck: UInt8(deck.index), trackId: track.id, pcm: pcm.path, details: latest, start: start)
@@ -68,62 +73,76 @@ extension AppModel {
         if let cached, track.analyzed, FileManager.default.fileExists(atPath: wave.path) {
             send(cached)
             showWaveform(of: track, on: deck)
-            return
+            return await pruneCache()
         }
         let pcm = working.new(track.id)
+        var decoded = false
         for await message in Worker.run(source: track.path, pcm: pcm, waveform: wave, analyze: !track.analyzed, urgent: true) {
             guard !Task.isCancelled else { return }
             switch message {
             case .opened: send(pcm)
-            case .decoded: working.markComplete(pcm)
+            case .decoded:
+                decoded = true
+                working.markComplete(pcm)
             case .waveform: showWaveform(of: track, on: deck)
             case .analysis(let analysis): store(analysis, for: track.id)
+            case .failed(let reason) where decoded:
+                // All of the audio is there, so the music goes on; only the analysis is missing.
+                tell("“\(track.title)” plays, but could not be analysed: \(reason)", "exclamationmark.triangle.fill", problem: true)
             case .failed(let reason):
                 working.remove(pcm)
                 tell(reason, "exclamationmark.triangle.fill", problem: true)
-                if deck.pcm != pcm {
-                    // A drive that does not answer is not a broken file (the worker says so in these words).
-                    if !reason.hasPrefix(Worker.driveAsleep) { try? library?.markFailed(id: track.id) }
-                    deck.clear()
-                } else {
-                    // The engine would wait for audio that never comes, playing nothing.
-                    player?.eject(deck: UInt8(deck.index))
-                    deck.clear()
-                }
+                assistant.couldNotLoad(track.id)
+                remember(reason, of: track, wasPlayable: deck.pcm == pcm)
+                // What was read so far plays to its end.
+                if deck.pcm == pcm, deck.isPlaying { break }
+                // Otherwise the engine would still hold the track before, or wait for audio that
+                // never comes.
+                player?.eject(deck: UInt8(deck.index))
+                deck.clear()
+                dropUnusedJobs()
             }
         }
         await pruneCache()
     }
 
+    /// Marks a track that could not be loaded as missing or damaged.
+    private func remember(_ reason: String, of track: Track, wasPlayable: Bool) {
+        // A drive that does not answer would not answer this either.
+        guard !reason.hasPrefix(Worker.driveAsleep) else { return }
+        Task {
+            if !(await Self.isReadable(track.path)) {
+                try? library?.markMissing(id: track.id)
+            } else if !wasPlayable, Worker.isBroken(reason) {
+                try? library?.markFailed(id: track.id)
+            }
+            if let now = try? library?.track(id: track.id) { browser.refresh(now) }
+        }
+    }
+
+    /// Off the main thread: a network drive may take long to answer.
+    static func isReadable(_ path: String) async -> Bool {
+        await Task.detached { FileManager.default.isReadableFile(atPath: path) }.value
+    }
+
     /// Takes the voice out of a loaded track in the background. It can be used as soon as the
     /// part under the playhead is done, and is kept as long as the decoded track.
-    private func separateVoice(of track: Track, on deck: Deck) async {
+    func separateVoice(of track: Track, on deck: Deck) async {
         guard let pcm = deck.pcm, deck.track?.id == track.id, working.isComplete(pcm) else { return }
         let target = working.voice(of: pcm)
-        func send() { player?.setVocals(deck: UInt8(deck.index), trackId: track.id, pcm: target.path) }
-        if working.isComplete(target) {
-            send()
-            return await listenForSinging(target, track: track, on: deck)
+        if !working.isComplete(target) {
+            guard preferences.separatesVoices || partJobs[target] != nil else { return }
+            deck.isSeparating = true
+            if partJobs[target]?.isUsable == true { sendVoice(to: deck) }
+            _ = await voiceJob(of: pcm).value
+            guard deck.pcm == pcm, deck.track?.id == track.id else { return }
+            deck.isSeparating = false
+            guard working.isComplete(target) else { return }
+        } else {
+            sendVoice(to: deck)
         }
-        // The parts' waveform was drawn without the voice; it gets it when the voice is done.
-        defer { if working.isComplete(target) { Task { await drawParts(of: track, on: deck) } } }
-        guard preferences.separatesVoices else { return }
-        // The same track on another deck is already busy with this file.
-        guard !allDecks.contains(where: { $0 !== deck && $0.pcm == pcm && $0.isSeparating }) else { return }
-        deck.isSeparating = true
-        defer { if deck.track?.id == track.id { deck.isSeparating = false } }
-        for await message in Worker.vocals(of: pcm, to: target) {
-            guard !Task.isCancelled else { return }
-            switch message {
-            case .opened: send()
-            case .decoded:
-                working.markComplete(target)
-                await listenForSinging(target, track: track, on: deck)
-            // The deck works without it, so this is no reason to alarm anyone in the middle of a set.
-            case .failed: try? FileManager.default.removeItem(at: target)
-            default: break
-            }
-        }
+        await listenForSinging(target, track: track, on: deck)
+        await drawParts(of: track, on: deck)
     }
 
     /// Takes the drums and the bass out of a loaded track in the background, once the model for
@@ -131,29 +150,87 @@ extension AppModel {
     /// is done.
     func separateDrumsBass(of track: Track, on deck: Deck) async {
         guard let pcm = deck.pcm, deck.track?.id == track.id, working.isComplete(pcm) else { return }
-        let (drums, bass) = (working.drums(of: pcm), working.bass(of: pcm))
-        func send() { player?.setDrumsBass(deck: UInt8(deck.index), trackId: track.id, drums: drums.path, bass: bass.path) }
-        if working.isComplete(drums), working.isComplete(bass) {
-            send()
-            return await drawParts(of: track, on: deck)
+        let target = working.drums(of: pcm)
+        if !(working.isComplete(target) && working.isComplete(working.bass(of: pcm))) {
+            guard preferences.separatesDrumsBass && drumsBass.isReady || partJobs[target] != nil else { return }
+            deck.isSplittingDrumsBass = true
+            if partJobs[target]?.isUsable == true { sendDrumsBass(to: deck) }
+            _ = await drumsBassJob(of: pcm).value
+            guard deck.pcm == pcm, deck.track?.id == track.id else { return }
+            deck.isSplittingDrumsBass = false
+            guard working.isComplete(target) else { return }
+        } else {
+            sendDrumsBass(to: deck)
         }
-        guard preferences.separatesDrumsBass, drumsBass.isReady else { return }
-        guard !allDecks.contains(where: { $0 !== deck && $0.pcm == pcm && $0.isSplittingDrumsBass }) else { return }
-        deck.isSplittingDrumsBass = true
-        defer { if deck.track?.id == track.id { deck.isSplittingDrumsBass = false } }
-        for await message in Worker.drumsBass(of: pcm, drums: drums, bass: bass, model: drumsBass.folder) {
-            guard !Task.isCancelled else { return }
-            switch message {
-            case .opened: send()
-            case .decoded:
-                working.markComplete(drums)
-                working.markComplete(bass)
-                await drawParts(of: track, on: deck)
-            case .failed(let reason):
-                for file in [drums, bass] { try? FileManager.default.removeItem(at: file) }
-                tell(reason, "exclamationmark.triangle.fill")
-            default: break
+        await drawParts(of: track, on: deck)
+    }
+
+    private func sendVoice(to deck: Deck) {
+        guard let pcm = deck.pcm, let track = deck.track else { return }
+        player?.setVocals(deck: UInt8(deck.index), trackId: track.id, pcm: working.voice(of: pcm).path)
+    }
+
+    private func sendDrumsBass(to deck: Deck) {
+        guard let pcm = deck.pcm, let track = deck.track else { return }
+        player?.setDrumsBass(deck: UInt8(deck.index), trackId: track.id, drums: working.drums(of: pcm).path, bass: working.bass(of: pcm).path)
+    }
+
+    /// The run that takes the voice out of a working file, for every deck that plays it and for
+    /// replays. True when it is complete.
+    func voiceJob(of pcm: URL) -> Task<Bool, Never> {
+        let target = working.voice(of: pcm)
+        return partJob(of: pcm, files: [target], run: { Worker.vocals(of: pcm, to: target) }, usable: { [weak self] in self?.sendVoice(to: $0) })
+    }
+
+    /// The same for the drums and the bass.
+    func drumsBassJob(of pcm: URL) -> Task<Bool, Never> {
+        let (drums, bass, model) = (working.drums(of: pcm), working.bass(of: pcm), drumsBass.folder)
+        return partJob(
+            of: pcm, files: [drums, bass], run: { Worker.drumsBass(of: pcm, drums: drums, bass: bass, model: model) },
+            usable: { [weak self] in self?.sendDrumsBass(to: $0) }, failed: { [weak self] in self?.tell($0, "exclamationmark.triangle.fill") })
+    }
+
+    /// One run at a time writes these files: two would spoil each other's.
+    private func partJob(
+        of pcm: URL, files: [URL], run: () -> AsyncStream<WorkerMessage>, usable: @escaping (Deck) -> Void,
+        failed: @escaping (String) -> Void = { _ in }
+    ) -> Task<Bool, Never> {
+        let key = files[0]
+        if let job = partJobs[key] { return job.task }
+        let id = UUID()
+        let messages = run()
+        let task = Task { [weak self] in
+            var done = false
+            for await message in messages {
+                guard let self, !Task.isCancelled else { return false }
+                switch message {
+                case .opened:
+                    partJobs[key]?.isUsable = true
+                    for deck in allDecks where deck.pcm == pcm { usable(deck) }
+                case .decoded: done = true
+                case .failed(let reason):
+                    done = false
+                    for file in files { try? FileManager.default.removeItem(at: file) }
+                    failed(reason)
+                default: break
+                }
             }
+            // Nobody wanted it any more, and another run may have taken over the files.
+            guard let self, !Task.isCancelled, partJobs[key]?.id == id else { return false }
+            if done { files.forEach(working.markComplete) }
+            partJobs[key] = nil
+            await pruneCache()
+            return done
+        }
+        partJobs[key] = PartJob(id: id, pcm: pcm, task: task)
+        return task
+    }
+
+    /// Stops taking apart tracks that are on no deck any more.
+    private func dropUnusedJobs() {
+        for (key, job) in partJobs where !job.isForReplay && !allDecks.contains(where: { $0.pcm == job.pcm }) {
+            job.task.cancel()
+            partJobs[key] = nil
         }
     }
 

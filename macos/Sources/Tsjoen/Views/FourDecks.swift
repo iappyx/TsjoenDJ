@@ -76,21 +76,35 @@ struct CompactDeckView: View {
             }
             Text(deck.track?.artist ?? " ").font(.system(size: 11.5)).foregroundStyle(Ink.dim).lineLimit(1)
             Spacer(minLength: 0)
+            // In a narrow window the time goes first, then the stem buttons.
+            ViewThatFits(in: .horizontal) {
+                numbers(time: true, stems: true)
+                numbers(time: false, stems: true)
+                numbers(time: false, stems: false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: mirrored ? .trailing : .leading)
+    }
+
+    private func numbers(time: Bool, stems: Bool) -> some View {
             HStack(spacing: 9) {
                 Text(deck.bpm > 0 && deck.isLoaded ? deck.bpm.formatted(.number.precision(.fractionLength(2))) : deck.isLoaded ? "···" : " ")
                     .font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
                     .contextMenu { if let id = deck.track?.id { Button("Analyse Again") { model.analyzeAgain([id]) } } }
                     .hint(bpmHint(deck))
                 KeyMenu(model: model, deck: deck)
-                Text(deck.isLoaded ? "−\(clockText(deck.remaining))" : " ").font(Type.number).foregroundStyle(deck.isEnding ? deck.ink.accent : Ink.dim)
-                    .hint(deck.isLoaded ? "Time left in the track at this tempo. The deck glows when the end is near." : nil)
+                if time {
+                    Text(deck.isLoaded ? "−\(clockText(deck.remaining))" : " ").font(Type.number).foregroundStyle(deck.isEnding ? deck.ink.accent : Ink.dim)
+                        .hint(deck.isLoaded ? "Time left in the track at this tempo. The deck glows when the end is near." : nil)
+                }
                 if deck.isAnalyzing { ProgressView().controlSize(.mini) }
-                StemButtons(deck: deck, drumsBass: model.drumsBass, keys: keys, compact: true)
+                if stems { StemButtons(deck: deck, drumsBass: model.drumsBass, keys: keys, compact: true) }
             }
             .fixedSize()
-        }
-        .frame(maxWidth: .infinity, alignment: mirrored ? .trailing : .leading)
     }
+
+    /// Tab swaps only with four decks; Prep can show two.
+    private var swaps: String { model.showsFour ? " Tab swaps A with C and B with D." : "" }
 
     /// The letter; lit when the keyboard plays this deck.
     private var badge: some View {
@@ -103,8 +117,8 @@ struct CompactDeckView: View {
         .buttonStyle(.plain)
         .hint(
             hasKeys
-                ? "The keyboard plays deck \(deck.ink.letter). Tab swaps A with C and B with D. Right-click for its colour."
-                : "Click to play deck \(deck.ink.letter) with the keyboard. Tab swaps A with C and B with D. Right-click for its colour.")
+                ? "The keyboard plays deck \(deck.ink.letter).\(swaps) Right-click for its colour."
+                : "Click to play deck \(deck.ink.letter) with the keyboard.\(swaps) Right-click for its colour.")
         .accessibilityLabel("Keyboard on deck \(deck.ink.letter)")
         .accessibilityAddTraits(hasKeys ? .isSelected : [])
         .contextMenu { Button("Deck \(deck.ink.letter) Colour…") { picking = true } }

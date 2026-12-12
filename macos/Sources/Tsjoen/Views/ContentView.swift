@@ -304,6 +304,8 @@ private struct NowNext: View {
                 Text("Load a track to see what goes with it").font(Type.body).foregroundStyle(Ink.faint)
             }
             Spacer()
+            // Automix can switch itself on here, in gig mode; it can be seen and stopped.
+            MixControls(model: model).frame(width: 250)
             Button("Show the Library") { layout = .standard }.buttonStyle(.plain).font(Type.bodyStrong).foregroundStyle(Ink.dim)
         }
         .padding(.horizontal, 16).frame(height: 44)

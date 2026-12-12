@@ -262,12 +262,12 @@ struct LibraryView: View {
         }
     }
 
-    /// The list stops at `Browser.limit`; the whole library is counted separately.
+    /// The list stops at `Browser.limit` while searching; the whole library is counted separately.
     private var countText: String {
         let shown = browser.tracks.count
         let whole = browser.source == .all && browser.query.isEmpty && browser.matching == nil
         let count = whole ? max(browser.total, shown) : shown
-        if !whole, shown >= Int(Browser.limit) { return "More than \(shown.formatted()) tracks" }
+        if browser.isCut { return "More than \(shown.formatted()) tracks" }
         return "\(count.formatted()) \(count == 1 ? "track" : "tracks")"
     }
 

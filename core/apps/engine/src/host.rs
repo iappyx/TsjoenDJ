@@ -23,7 +23,7 @@ use tsjoen_audio_io::{
         ticks_per_second,
     },
 };
-use tsjoen_core::{Command, LoadSample, MixerState, SampleMode, Snapshot, snapshot::flags};
+use tsjoen_core::{Command, LoadSample, MicSettings, MixerState, SampleMode, Snapshot, snapshot::flags};
 use tsjoen_engine::{Audio, Control, Engine, Sample, SendError, Track};
 use tsjoen_ipc::{FromEngine, OutputInfo, PROTOCOL, ToEngine, read_message, shm::SharedSnapshot, write_message};
 use tsjoen_media::{PcmReader, PcmWriter, times_not_locked};
@@ -43,7 +43,7 @@ const REPLAY_AHEAD: f64 = 0.5;
 
 /// How often the host does its chores: locking decoded audio, writing the recording.
 const TICK: Duration = Duration::from_millis(10);
-/// An engine without an app and without music stops after this long.
+/// An engine without an app stops this long after the last sound, also while it records.
 const ORPHAN: Duration = Duration::from_secs(60);
 /// Core Audio sends changes in bursts; wait for the end of one.
 const SETTLE: Duration = Duration::from_millis(40);
@@ -53,6 +53,11 @@ const FLUSH: Duration = Duration::from_secs(1);
 /// not help, it gets twice as long, up to `STALLED_MAX`.
 const STALLED: Duration = Duration::from_secs(1);
 const STALLED_MAX: Duration = Duration::from_secs(30);
+/// An output that does not start is tried again after this long, twice as long each time.
+const RETRY: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+/// Softer than this is silence: -60 dB.
+const SILENT: f64 = 0.001;
 
 /// Notices an output that stopped rendering.
 struct Stall {
@@ -87,6 +92,29 @@ impl Stall {
         true
     }
 }
+
+/// When to try an output again that did not start.
+struct Retry {
+    at: Option<Instant>,
+    wait: Duration,
+}
+
+impl Retry {
+    fn new() -> Self {
+        Self { at: None, wait: RETRY }
+    }
+
+    fn failed(&mut self, now: Instant) {
+        self.at = Some(now + self.wait);
+        self.wait = (self.wait * 2).min(RETRY_MAX);
+    }
+
+    /// True once for every failure, when it is time.
+    fn due(&mut self, now: Instant) -> bool {
+        self.at.take_if(|at| *at <= now).is_some()
+    }
+}
+
 /// Connections that have not said hello yet.
 const MAX_PENDING: usize = 8;
 
@@ -115,7 +143,9 @@ pub struct Host {
     snapshot: SharedSnapshot,
     shared: Arc<Shared>,
     tape: Consumer<f32>,
-    recorder: Option<WavWriter>,
+    recorder: Option<(PathBuf, WavWriter)>,
+    /// A recording that a new sample rate cut off; it goes on once the output runs.
+    cut_off: Option<PathBuf>,
     /// The last seconds of the master, interleaved, for grabbing.
     history: VecDeque<f32>,
     /// Master frames that passed through `history` since the engine started.
@@ -134,12 +164,17 @@ pub struct Host {
     /// Whether the DJ was told that macOS would not keep a track in memory. Once is enough.
     told_not_locked: bool,
     stall: Stall,
-    orphan_since: Instant,
+    retry: Retry,
+    /// The last moment there was an app or sound.
+    quiet_since: Instant,
+    orphan: Duration,
     watcher: Option<Watcher>,
     changes: Receiver<DevicesChanged>,
     _changes_tx: Sender<DevicesChanged>,
     change_at: Option<Instant>,
     running: bool,
+    /// A set is being replayed.
+    replay_on: bool,
     /// Commands of a replay still to schedule, at output frames of the engine.
     replay: VecDeque<(u64, Command)>,
     /// Scheduled commands not applied yet.
@@ -177,6 +212,7 @@ impl Host {
             shared,
             tape,
             recorder: None,
+            cut_off: None,
             history: VecDeque::with_capacity(48_000 * 2 * HISTORY),
             heard: 0,
             log: LogWriter::start(&dir.join("sessions"), rate, KEEP_LOGS),
@@ -188,12 +224,15 @@ impl Host {
             told_busy: None,
             told_not_locked: false,
             stall: Stall::new(Instant::now()),
-            orphan_since: Instant::now(),
+            retry: Retry::new(),
+            quiet_since: Instant::now(),
+            orphan: ORPHAN,
             watcher,
             changes,
             _changes_tx: tx,
             change_at: None,
             running: true,
+            replay_on: false,
             replay: VecDeque::new(),
             replaying: HashSet::new(),
             take: None,
@@ -227,8 +266,7 @@ impl Host {
                 Ok(Event::Gone(id)) => {
                     self.pending.remove(&id);
                     if self.client.as_ref().is_some_and(|c| c.0 == id) {
-                        self.client = None;
-                        self.orphan_since = Instant::now();
+                        self.app_gone();
                     }
                 }
                 Ok(Event::Message(..)) | Err(RecvTimeoutError::Timeout) => {}
@@ -284,8 +322,28 @@ impl Host {
             let _ = write_message(&mut old, &FromEngine::Replaced);
             let _ = old.shutdown(Shutdown::Both);
         }
+        self.mic_off();
         self.client = Some((id, stream));
         self.handle(hello);
+        // This app did not start the replay, or lost sight of it.
+        self.end_replay();
+    }
+
+    fn app_gone(&mut self) {
+        self.client = None;
+        self.quiet_since = Instant::now();
+        self.mic_off();
+    }
+
+    /// Without its app nobody could switch the microphone off, and an app that is opened again
+    /// shows it off.
+    fn mic_off(&mut self) {
+        if self.state.mic.on {
+            let command = Command::Mic { settings: MicSettings { on: false, ..self.state.mic } };
+            self.state.apply(&command);
+            self.execute(command);
+            self.check_mic();
+        }
     }
 
     /// Says that the audio thread did not take a command, at most every few seconds.
@@ -322,6 +380,7 @@ impl Host {
             }
             ToEngine::Replay { setup, entries, lead_ms } => {
                 self.stop_replay();
+                self.replay_on = true;
                 self.execute(Command::Mark { mark: tsjoen_core::Mark::Replaying { on: true } });
                 // A replay only sets the stage: it never records or writes files.
                 for c in setup
@@ -339,6 +398,7 @@ impl Host {
             }
             ToEngine::StopReplay { take } => {
                 self.stop_replay();
+                self.replay_on = false;
                 self.execute(Command::Mark { mark: tsjoen_core::Mark::Replaying { on: false } });
                 self.take = take.then(Vec::new);
             }
@@ -378,6 +438,19 @@ impl Host {
         self.log.cancel_scheduled();
         self.replay.clear();
         self.replaying.clear();
+    }
+
+    /// Ends a replay or a take from this side, and says so.
+    fn end_replay(&mut self) {
+        let on = std::mem::take(&mut self.replay_on);
+        if self.take.take().is_none() && !on {
+            return;
+        }
+        self.stop_replay();
+        if on {
+            self.execute(Command::Mark { mark: tsjoen_core::Mark::Replaying { on: false } });
+        }
+        self.tell(&FromEngine::ReplayStopped);
     }
 
     /// Schedules the next part of a replay.
@@ -570,9 +643,12 @@ impl Host {
             let list = devices();
             self.tell(&FromEngine::Devices(list));
         }
-        if self.client.is_none() && self.orphan_since.elapsed() > ORPHAN {
-            let playing = self.last().decks.iter().any(|d| d.flags & flags::PLAYING != 0);
-            if !playing && self.recorder.is_none() {
+        if self.client.is_none() {
+            let s = self.last();
+            let playing = s.decks.iter().any(|d| d.flags & flags::PLAYING != 0);
+            if playing || s.master_left.max(s.master_right) > SILENT {
+                self.quiet_since = Instant::now();
+            } else if self.quiet_since.elapsed() > self.orphan {
                 self.running = false;
             }
         }
@@ -588,6 +664,9 @@ impl Host {
         let frames = self.last().frames;
         if self.stall.due(frames, Instant::now()) && self.output.is_some() {
             self.check_output(true);
+        }
+        if self.retry.due(Instant::now()) {
+            self.check_output(false);
         }
     }
 
@@ -629,7 +708,10 @@ impl Host {
     /// it the same way as after a crash.
     fn rebuild(&mut self, renderer: &mut Renderer, rate: u32) {
         let last = self.last();
+        self.cut_off = self.recorder.as_ref().map(|r| r.0.clone()).or(self.cut_off.take());
         self.stop_recording();
+        // What the old engine did belongs in its log, and a replay counts its frames.
+        self.collect_applied();
         // The grab memory holds the old rate and counts the old engine's frames: start it over,
         // so a grab never mixes rates and stays on the beat.
         self.write_tape();
@@ -645,6 +727,7 @@ impl Host {
         if let Some(from_ms) = from {
             self.execute(Command::Mark { mark: tsjoen_core::Mark::Continues { from_ms } });
         }
+        self.end_replay();
         let gap = host_time().saturating_sub(last.host_time) as f64 / ticks_per_second();
         for c in self.state.restore_commands(&last, gap.min(5.0)) {
             if !matches!(c, Command::Output { .. } | Command::Phones { .. }) {
@@ -740,6 +823,13 @@ impl Host {
     }
 
     fn start_output(&mut self, renderer: Box<Renderer>, target: Option<Target>) {
+        self.start_device(renderer, target);
+        if let Some(old) = self.cut_off.take() {
+            self.continue_recording(&old);
+        }
+    }
+
+    fn start_device(&mut self, renderer: Box<Renderer>, target: Option<Target>) {
         // A device can take a while to start calling back, Bluetooth over a second.
         self.stall.started(Instant::now());
         let frames = self.state.buffer_frames;
@@ -761,9 +851,14 @@ impl Host {
                         mic: self.info.mic.clone(),
                     };
                     self.output = Some(Output::Device(d));
+                    self.retry = Retry::new();
                     return;
                 }
-                Err((_, renderer)) => renderer,
+                Err((_, renderer)) => {
+                    self.current = None;
+                    self.retry.failed(Instant::now());
+                    renderer
+                }
             },
         };
         self.info = OutputInfo {
@@ -783,7 +878,7 @@ impl Host {
         self.write_tape();
         match WavWriter::create(path, self.info.sample_rate) {
             Ok(w) => {
-                self.recorder = Some(w);
+                self.recorder = Some((path.to_path_buf(), w));
                 self.shared.recorded.store(0, Ordering::Relaxed);
                 self.shared.recording.store(true, Ordering::Release);
             }
@@ -792,6 +887,23 @@ impl Host {
                     message: format!("The recording could not be started: {e}."),
                 });
             }
+        }
+    }
+
+    /// Goes on with the recording of `old` in a new file next to it.
+    fn continue_recording(&mut self, old: &Path) {
+        let path = next_part(old);
+        if recording_allowed(&path) {
+            self.start_recording(&path);
+            if self.recorder.is_some() {
+                self.tell(&FromEngine::RecordingContinues { path });
+            }
+        } else {
+            self.tell(&FromEngine::RecordingFailed {
+                message: "The recording stopped when the audio device changed, because its folder is gone. Choose \
+                          another folder for recordings in Settings."
+                    .into(),
+            });
         }
     }
 
@@ -850,7 +962,7 @@ impl Host {
         self.heard += (n / 2) as u64;
         let extra = self.history.len().saturating_sub(keep);
         self.history.drain(..extra);
-        let Some(w) = &mut self.recorder else {
+        let Some((_, w)) = &mut self.recorder else {
             chunk.commit_all();
             return;
         };
@@ -873,6 +985,24 @@ fn recording_allowed(path: &Path) -> bool {
         && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"))
         && path.parent().is_some_and(Path::is_dir)
         && std::fs::symlink_metadata(path).is_err()
+}
+
+/// "Set.wav" becomes "Set part 2.wav", "Set part 2.wav" becomes "Set part 3.wav", skipping names
+/// in use. The app names the parts after an engine restart the same way.
+fn next_part(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let numbered = stem.rsplit_once(" part ").and_then(|(base, n)| {
+        let digits = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        Some((base, n.parse::<u32>().ok().filter(|_| digits)?.saturating_add(1)))
+    });
+    let (base, mut part) = numbered.unwrap_or((&stem, 2));
+    loop {
+        let next = path.with_file_name(format!("{base} part {part}.wav"));
+        if part == u32::MAX || std::fs::symlink_metadata(&next).is_err() {
+            return next;
+        }
+        part += 1;
+    }
 }
 
 #[cfg(all(test, tsjoen_tests))]

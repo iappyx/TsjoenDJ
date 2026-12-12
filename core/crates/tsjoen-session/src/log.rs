@@ -169,7 +169,7 @@ fn prune(dir: &Path, keep: usize) -> std::io::Result<()> {
 }
 
 /// The `started_ms` of the log that the log at `path` continues, reading only its first entry.
-fn continues(path: &Path) -> Option<u64> {
+pub fn continues(path: &Path) -> Option<u64> {
     let mut head = vec![0; 4096];
     let n = std::io::Read::read(&mut File::open(path).ok()?, &mut head).ok()?;
     head.truncate(n);

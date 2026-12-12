@@ -19,6 +19,15 @@ use tsjoen_dsp::{
 const TAIL: usize = 256;
 /// Fade-in after a jump. Short, so a kick on the cue point keeps its punch.
 const ATTACK: usize = 32;
+/// Frames before the end of a loop, at normal speed, that fade into what comes before its start. The
+/// start itself then plays whole, so a kick there keeps its attack.
+const SEAM: f64 = 128.0;
+/// How far before the start of the track a beat may lie and still count as its start, in seconds.
+/// The beat of a track that starts on its first kick is found up to a few ms early.
+const BEFORE_START: f64 = 0.005;
+/// Seconds in which the stretcher makes up for a change of speed. Only its speed changes meanwhile,
+/// not its pitch, so this cannot be heard.
+const REALIGN: f64 = 0.1;
 /// Fastest playback in either direction.
 const MAX_RATE: f64 = 8.0;
 /// Seconds the record trails the hand while scratching.
@@ -95,6 +104,8 @@ pub struct Deck {
     /// Where the deck and the ghost were when the slicer took over, in source samples, and
     /// whether the slicer made that ghost (rather than slip, which still needs it afterwards).
     slice_start: Option<(f64, f64, bool)>,
+    /// The same for a reverse or censor that ends where the song would have been.
+    motion_start: Option<(f64, f64, bool)>,
     cue_point: f64,
     previewing: bool,
     looped: Option<(f64, f64)>,
@@ -112,6 +123,9 @@ pub struct Deck {
     /// Next source sample to feed the stretcher. Runs ahead of `pos` by its latency.
     feed: f64,
     owed: f64,
+    /// The speed at which the stretcher's output is exactly the audio at `pos`. Its output comes
+    /// a fixed time after its input, which is more of the track the faster the deck plays.
+    aligned: f64,
     input: Vec<f32>,
     history: Vec<f32>,
     tail: [Frame; TAIL],
@@ -170,6 +184,7 @@ impl Deck {
             rolling: false,
             loop_before_roll: None,
             slice_start: None,
+            motion_start: None,
             cue_point: 0.0,
             previewing: false,
             looped: None,
@@ -183,6 +198,7 @@ impl Deck {
             warming: None,
             feed: 0.0,
             owed: 0.0,
+            aligned: 1.0,
             input: vec![0.0; (QUANTUM * (MAX_RATE as usize + 1) + 8) * 2],
             history: vec![0.0; preroll * 2],
             tail: [[0.0; 2]; TAIL],
@@ -327,11 +343,9 @@ impl Deck {
         let beats = before.log2().round().exp2().clamp(1.0 / 32.0, 512.0);
         let snap = beats.min(1.0);
         let start = (g.beat_at(a) / snap).round() * snap;
-        let first = g.beat_at(0.0);
-        let start = if start < first { ((first - 1e-6) / snap).ceil() * snap } else { start };
-        let next = (g.sample_at(start).max(0.0), g.sample_at(start + beats));
-        if next.1 > next.0 && next.1 <= self.length() && next != (a, b) {
-            self.change_loop(Some(next), sinc);
+        let next = self.place_loop(g, start, beats, snap).filter(|next| *next != (a, b));
+        if next.is_some() {
+            self.change_loop(next, sinc);
         }
     }
 
@@ -347,6 +361,7 @@ impl Deck {
         if self.previewing && on {
             // Play while holding cue: keep going after the button is released.
             self.previewing = false;
+            self.snap_to(leader, sinc);
             return;
         }
         if on && self.playing && matches!(self.motion, Some(Motion::Brake | Motion::SpinBack)) {
@@ -362,8 +377,9 @@ impl Deck {
             if self.pos >= self.length() {
                 self.pos = self.cue_point;
             }
-            self.start();
+            // Before it starts: nothing was heard yet that would have to fade out.
             self.snap_to(leader, sinc);
+            self.start();
         } else {
             self.fade_out(sinc);
             self.playing = false;
@@ -428,6 +444,7 @@ impl Deck {
         if let Some((a, b)) = self.looped
             && !(a..b).contains(&to)
         {
+            self.fade_out(sinc);
             self.looped = None;
         }
         self.jump(to, sinc);
@@ -438,36 +455,79 @@ impl Deck {
     pub fn beat_jump(&mut self, beats: f64, sinc: &Sinc) {
         let Some(g) = self.grid() else { return };
         let length = self.length();
-        // Past the start or the end, as many whole beats as fit, so the beat stays in place.
+        // Past the start or the end, as many whole beats as fit, so the beat stays in place. A loop
+        // around the playhead has to fit as well.
+        if beats.is_nan() {
+            return;
+        }
         let now = g.beat_at(self.pos);
-        let beats = if (0.0..length).contains(&g.sample_at(now + beats)) {
+        let around = self.looped.filter(|(a, b)| (*a..*b).contains(&self.pos));
+        let first = Self::first_beat(g);
+        let back = around.map_or(now, |(a, _)| g.beat_at(a)) - first + 1e-9;
+        let mut room = g.beat_at(length) - now - 1e-9;
+        if let Some((_, b)) = around {
+            room = room.min(g.beat_at(length) - g.beat_at(b) + 1e-9);
+        }
+        let beats = if (-back..=room).contains(&beats) {
             beats
         } else if beats < 0.0 {
-            -(now - g.beat_at(0.0)).floor()
+            -back.floor().max(0.0)
         } else {
-            (g.beat_at(length) - now - 1e-9).floor()
+            room.floor().max(0.0)
         };
         if beats == 0.0 || !beats.is_finite() {
             return;
         }
         let moved = |s: f64| g.sample_at(g.beat_at(s) + beats);
-        let to = moved(self.pos);
-        if !(0.0..length).contains(&to) {
+        let to = moved(self.pos).max(0.0);
+        if to >= length {
             return;
         }
-        let (looped, ghost) = (self.looped.map(|(a, b)| (moved(a), moved(b))), self.ghost.map(moved));
+        // A loop elsewhere comes along if there is room for it.
+        let looped = self
+            .looped
+            .map(|(a, b)| Self::within_track(g, moved(a), moved(b)))
+            .filter(|(a, b)| *a >= 0.0 && *b <= length + 1e-3);
+        let ghost = self.ghost.map(moved);
+        self.fade_out(sinc);
         self.looped = looped;
         self.ghost = ghost;
         self.jump(to, sinc);
     }
 
+    /// The first beat number in the track, with a little room before its start.
+    fn first_beat(g: &Beatgrid) -> f64 {
+        g.beat_at(0.0) - BEFORE_START * g.bpm_at(0.0) / 60.0
+    }
+
+    /// A loop (source samples) that begins just before the track moves to its start, as long as it was.
+    fn within_track(g: &Beatgrid, a: f64, b: f64) -> (f64, f64) {
+        let early = -a;
+        if early > 0.0 && early <= BEFORE_START * g.sample_rate() { (0.0, b + early) } else { (a, b) }
+    }
+
+    /// A loop of `beats` beats from beat `start`, in source samples. Where it would reach past the
+    /// start or the end of the track, it moves by whole steps of `snap` beats until it fits.
+    /// `None` if it is longer than the track.
+    fn place_loop(&self, g: &Beatgrid, start: f64, beats: f64, snap: f64) -> Option<(f64, f64)> {
+        let length = self.length();
+        let late = start + beats - g.beat_at(length) - 1e-6;
+        let start = if late > 0.0 { start - (late / snap).ceil() * snap } else { start };
+        let early = Self::first_beat(g) - 1e-6 - start;
+        let start = if early > 0.0 { start + (early / snap).ceil() * snap } else { start };
+        let (a, b) = Self::within_track(g, g.sample_at(start), g.sample_at(start + beats));
+        (a >= 0.0 && b > a && b <= length + 0.5).then_some((a, b.min(length)))
+    }
+
     /// Jumps to hot cue `index` and plays from there. With `quantize`, a playing deck lands on the
-    /// same place within the beat as it was. An empty hot cue does nothing.
-    pub fn hot_cue(&mut self, index: u8, quantize: bool, sinc: &Sinc) {
+    /// same place within the beat as it was. A stopped deck with beat sync on starts in line with
+    /// `leader`, as with Play. An empty hot cue does nothing.
+    pub fn hot_cue(&mut self, index: u8, quantize: bool, leader: Option<Leader>, sinc: &Sinc) {
         let cue = self.track.as_ref().and_then(|t| *t.hot_cues.get(index as usize)?).filter(|c| c.is_finite());
         if let Some(cue) = cue {
             self.seek(cue, quantize, sinc);
             if !self.playing {
+                self.snap_to(leader, sinc);
                 self.start();
             }
         }
@@ -482,22 +542,25 @@ impl Deck {
 
     /// Loops `beats` beats (0.01 to 512) from the playhead, or ends the loop with `None`. With
     /// `quantize`, the loop starts on the beat, or on the fraction of a beat for loops shorter than
-    /// one. Without a grid, beats are counted at `BPM_WITHOUT_GRID`. Ending the loop goes back to
+    /// one. Near the end of the track it starts as many beats earlier as it needs to fit. Without a
+    /// grid, beats are counted at `BPM_WITHOUT_GRID`. Ending the loop goes back to
     /// where the song would have been, if it ran on underneath.
     pub fn set_loop(&mut self, beats: Option<f64>, quantize: bool, sinc: &Sinc) {
         let next = beats.filter(|b| (0.01..=512.0).contains(b)).and_then(|beats| {
             let track = self.track.as_ref()?;
-            let Some(g) = track.grid.as_deref() else {
-                return Some((self.pos, self.pos + beats * samples_per_beat_without_grid(track)));
+            let at = |beats: f64| {
+                let Some(g) = track.grid.as_deref() else {
+                    let len = beats * samples_per_beat_without_grid(track);
+                    let a = self.pos.min(self.length() - len);
+                    return (a >= 0.0).then_some((a, a + len));
+                };
+                let now = g.beat_at(self.pos);
+                let snap = beats.min(1.0);
+                let start = if quantize { ((now + 1e-6) / snap).floor() * snap } else { now };
+                self.place_loop(g, start, beats, snap)
             };
-            let now = g.beat_at(self.pos);
-            let snap = beats.min(1.0);
-            let start = if quantize { ((now + 1e-6) / snap).floor() * snap } else { now };
-            // In the intro before the first beat, the beat before the playhead can lie before the
-            // track: the loop starts on the first one inside it instead, still whole and on the beat.
-            let first = g.beat_at(0.0);
-            let start = if start < first { ((first - 1e-6) / snap).ceil() * snap } else { start };
-            Some((g.sample_at(start).max(0.0), g.sample_at(start + beats)))
+            // In a track too short for it, the longest loop that fits.
+            std::iter::successors(Some(beats), |b| Some(b / 2.0).filter(|b| *b >= 1.0 / 32.0)).find_map(at)
         });
         self.change_loop(next, sinc);
         if next.is_some() {
@@ -543,6 +606,7 @@ impl Deck {
             if std::mem::take(&mut self.slicing) {
                 // The DJ's own loop comes back, with the song where it would have been in it.
                 let before = self.loop_before_slice.take();
+                self.fade_out(sinc);
                 self.looped = before;
                 let start = self.slice_start.take();
                 if let (Some(ghost), Some((pos, ghost_then, made)), true) = (self.ghost, start, self.playing) {
@@ -562,15 +626,15 @@ impl Deck {
             }
             return;
         };
-        // Where the slice is comes first: without a grid, or before the song, nothing changes at all.
+        // Where the slice is comes first: without a grid, or outside the song, nothing changes at all.
         let at = self.ghost.unwrap_or(self.pos);
         let Some((start, end)) = self.grid().map(|g| {
             let beat = (g.beat_at(at) / 8.0).floor() * 8.0 + f64::from(i.min(7));
-            (g.sample_at(beat), g.sample_at(beat + 1.0))
+            Self::within_track(g, g.sample_at(beat), g.sample_at(beat + 1.0))
         }) else {
             return;
         };
-        if end <= start || start < 0.0 {
+        if end <= start || start < 0.0 || end > self.length() {
             return;
         }
         if !self.slicing {
@@ -599,6 +663,7 @@ impl Deck {
     /// Returns to where the song would have been.
     fn catch_up(&mut self, sinc: &Sinc) {
         if let Some(ghost) = self.ghost.take().filter(|_| self.playing) {
+            self.fade_out(sinc);
             self.looped = None;
             self.jump(ghost, sinc);
         }
@@ -609,7 +674,15 @@ impl Deck {
     pub fn set_motion(&mut self, motion: Option<Motion>, sinc: &Sinc) {
         match motion {
             Some(m) if self.playing => {
-                self.leave_ghost(m == Motion::Censor || (self.slip && m == Motion::Reverse));
+                let made = self.ghost.is_none();
+                let returns = m == Motion::Censor || (self.slip && m == Motion::Reverse);
+                self.leave_ghost(returns);
+                if self.motion.is_none() {
+                    self.motion_start = None;
+                }
+                if returns && self.motion_start.is_none() {
+                    self.motion_start = self.ghost.map(|g| (self.pos, g, made));
+                }
                 self.scratch_speed = if m == Motion::SpinBack { SPIN } else { self.rate };
                 if self.motion.is_none() {
                     self.fade_out(sinc);
@@ -619,7 +692,15 @@ impl Deck {
             }
             None if matches!(self.motion, Some(Motion::Reverse | Motion::Censor)) => {
                 self.motion = None;
-                if self.ghost.is_some() {
+                let start = self.motion_start.take();
+                if let (Some(ghost), Some((a, b)), Some((pos, ghost_then, made))) = (self.ghost, self.looped, start) {
+                    // The loop goes on, with the song where it would have been in it.
+                    let to = pos + (ghost - ghost_then);
+                    if made {
+                        self.ghost = None;
+                    }
+                    self.jump(if pos < b && to >= b { a + (to - a) % (b - a) } else { to }, sinc);
+                } else if self.ghost.is_some() {
                     self.catch_up(sinc);
                 } else {
                     self.jump(self.pos, sinc);
@@ -643,15 +724,18 @@ impl Deck {
     }
 
     fn change_loop(&mut self, next: Option<(f64, f64)>, sinc: &Sinc) {
-        self.looped = next;
         let pos = match next {
             Some((a, b)) if self.pos >= b => a + (self.pos - a) % (b - a),
             _ => self.pos,
         };
-        // The stretcher has read ahead under the old loop, so it has to start over.
-        if pos != self.pos || self.stretching {
+        // The stretcher has read ahead under the old loop, so it has to start over; and the fade at
+        // the end of a loop must not break off halfway.
+        if pos != self.pos || self.stretching || self.in_seam(self.looped) || self.in_seam(next) {
+            self.fade_out(sinc);
+            self.looped = next;
             self.jump(pos, sinc);
         }
+        self.looped = next;
         self.warming = None;
     }
 
@@ -719,8 +803,15 @@ impl Deck {
     /// hand took hold.
     pub fn set_scratch(&mut self, moved: Option<f64>, sinc: &Sinc) {
         let Some(moved) = moved else {
-            if self.scratch.take().is_some() && self.looped.is_none() {
-                self.catch_up(sinc);
+            if self.scratch.take().is_some() {
+                match self.looped {
+                    None => self.catch_up(sinc),
+                    // The record left the loop through its end: back to the same place in it.
+                    Some((a, b)) if self.playing && (a..b).contains(&self.scratch_from) && self.pos >= b => {
+                        self.jump(a + (self.pos - a) % (b - a), sinc);
+                    }
+                    Some(_) => {}
+                }
             }
             self.phase_offset = 0.0;
             return;
@@ -815,7 +906,11 @@ impl Deck {
                 let to = g.sample_at(g.beat_at(at) + error);
                 if to < 0.0 { g.sample_at(g.beat_at(at) + error + 1.0) } else { to }
             };
-            let to = moved(self.pos);
+            // A deck in a loop stays in it.
+            let to = match (moved(self.pos), self.looped) {
+                (to, Some((a, b))) if (a..b).contains(&self.pos) => a + (to - a).rem_euclid(b - a),
+                (to, _) => to,
+            };
             // The song running on underneath a slicer, roll or slip moves along, so the deck is
             // in time while it is held and after letting go.
             // (It may already be past the end, which letting go then reaches; it is not held back.)
@@ -870,7 +965,8 @@ impl Deck {
 
     /// Captures what the deck would have played next, to fade out under whatever follows.
     fn fade_out(&mut self, sinc: &Sinc) {
-        if !self.playing && self.scratch.is_none() {
+        // With nothing played since the last one, what was heard is in it already.
+        if (!self.playing && self.scratch.is_none()) || self.tail_at == 0 {
             return;
         }
         let mut tail = [[0.0; 2]; TAIL];
@@ -879,15 +975,17 @@ impl Deck {
             *t = *old;
         }
         let mut chunk = [[0.0; 2]; QUANTUM];
+        let mut pos = self.pos;
         for (block, out) in tail.chunks_mut(QUANTUM).enumerate() {
             if self.stretching {
                 self.run_stretch(&mut chunk, self.rate, sinc);
             } else if let Some(track) = &self.track {
                 let free = self.scratch.is_some() || self.motion.is_some();
                 let speed = self.step * if free { self.scratch_speed } else { self.rate };
-                for (i, c) in chunk.iter_mut().enumerate() {
-                    let pos = self.pos + (block * QUANTUM + i) as f64 * speed;
-                    *c = track.read(sinc, pos, speed, self.stems_now.map(|s| s.value()));
+                let (looped, stems) = (self.looped.filter(|_| !free), self.stems_now.map(|s| s.value()));
+                for c in &mut chunk {
+                    *c = Self::read(track, sinc, looped, pos, speed, self.step, stems);
+                    pos = Self::wrap(looped, pos, pos + speed);
                 }
             }
             for (i, (o, c)) in out.iter_mut().zip(&chunk).enumerate() {
@@ -906,6 +1004,41 @@ impl Deck {
             Some((a, b)) if from < b && to >= b => a + (to - b) % (b - a),
             _ => to,
         }
+    }
+
+    /// How long the fade at the end of a loop is, in source samples.
+    #[inline]
+    fn seam((a, b): (f64, f64), step: f64) -> f64 {
+        (SEAM * step).min((b - a) * 0.5)
+    }
+
+    /// Whether the deck plays the fade at the end of this loop.
+    fn in_seam(&self, looped: Option<(f64, f64)>) -> bool {
+        let seam = |l: (f64, f64)| (l.1 - Self::seam(l, self.step)..l.1).contains(&self.pos);
+        self.playing && looped.is_some_and(seam)
+    }
+
+    /// One frame of the track at `pos` (source samples) at `speed` (source samples per output
+    /// frame), fading at the end of the loop into what comes before its start.
+    #[inline]
+    fn read(
+        track: &Track,
+        sinc: &Sinc,
+        looped: Option<(f64, f64)>,
+        pos: f64,
+        speed: f64,
+        step: f64,
+        stems: [f32; 4],
+    ) -> Frame {
+        let x = track.read(sinc, pos, speed, stems);
+        let Some((a, b)) = looped else { return x };
+        let seam = Self::seam((a, b), step);
+        if pos >= b || pos < b - seam {
+            return x;
+        }
+        let g = (1.0 - (b - pos) / seam) as f32;
+        let y = track.read(sinc, pos - (b - a), speed, stems);
+        [x[0] + (y[0] - x[0]) * g, x[1] + (y[1] - x[1]) * g]
     }
 
     /// Starts the stretcher up over the next quanta, so that once it is ready its output is
@@ -936,7 +1069,7 @@ impl Deck {
             let track = self.track.as_ref()?;
             let end = (w.filled + WARM_HISTORY).min(frames);
             for f in self.history[w.filled * 2..end * 2].as_chunks_mut::<2>().0 {
-                f.copy_from_slice(&track.read(sinc, w.at, self.step, self.stems));
+                f.copy_from_slice(&Self::read(track, sinc, self.looped, w.at, self.step, self.step, self.stems));
                 w.at = Self::wrap(self.looped, w.at, w.at + self.step);
             }
             w.filled = end;
@@ -944,6 +1077,7 @@ impl Deck {
                 self.stretch.seek(&self.history, self.rate);
                 self.feed = w.at;
                 self.owed = 0.0;
+                self.aligned = 0.0;
             }
         } else {
             // Throw away output that belongs to the time before `target`.
@@ -953,11 +1087,23 @@ impl Deck {
             while todo > 0 {
                 let n = todo.min(QUANTUM);
                 self.run_stretch(&mut sink[..n], self.rate, sinc);
+                self.aligned += self.rate * n as f64 / self.stretch.output_latency() as f64;
                 todo -= n;
             }
         }
         self.warming = Some(w);
         None
+    }
+
+    /// Feeds the stretcher a little more or less of the track after a change of speed, until its
+    /// output is the audio at the playhead again.
+    fn realign(&mut self) {
+        let latency = self.stretch.output_latency() as f64;
+        let limit = 0.5 * self.rate * QUANTUM as f64;
+        let part = QUANTUM as f64 / (REALIGN * self.out_rate);
+        let extra = ((self.rate - self.aligned) * latency * part).clamp(-limit, limit);
+        self.owed += extra;
+        self.aligned += extra / latency.max(1.0);
     }
 
     fn run_stretch(&mut self, out: &mut [Frame], rate: f64, sinc: &Sinc) {
@@ -966,7 +1112,7 @@ impl Deck {
         let n = (self.owed as usize).min(self.input.len() / 2);
         self.owed -= n as f64;
         for f in self.input[..n * 2].as_chunks_mut::<2>().0 {
-            f.copy_from_slice(&track.read(sinc, self.feed, self.step, self.stems));
+            f.copy_from_slice(&Self::read(track, sinc, self.looped, self.feed, self.step, self.step, self.stems));
             self.feed = Self::wrap(self.looped, self.feed, self.feed + self.step);
         }
         self.stretch.process(&self.input[..n * 2], out.as_flattened_mut());
@@ -1030,6 +1176,7 @@ impl Deck {
             self.warm_up();
         }
         if self.stretching {
+            self.realign();
             self.run_stretch(out, self.rate, sinc);
             let to = self.pos + QUANTUM as f64 * self.rate * self.step;
             self.pos = Self::wrap(self.looped, self.pos, to);
@@ -1069,18 +1216,10 @@ impl Deck {
             } * self.step;
             let Some(track) = &self.track else { return };
             let stems = self.stems_now.each_mut().map(Smooth::tick);
-            *o = track.read(sinc, self.pos, speed, stems);
-            let to = self.pos + speed;
             let held = self.scratch.is_some() || self.motion.is_some();
-            let wrapped = if held { to } else { Self::wrap(self.looped, self.pos, to) };
-            if wrapped == to {
-                self.pos = to.max(0.0);
-            } else {
-                self.pos = to;
-                self.fade_out(sinc);
-                // The quantum is finished with the new position; the tail mixes in below.
-                self.pos = wrapped;
-            }
+            let looped = self.looped.filter(|_| !held);
+            *o = Self::read(track, sinc, looped, self.pos, speed, self.step, stems);
+            self.pos = Self::wrap(looped, self.pos, self.pos + speed).max(0.0);
         }
     }
 

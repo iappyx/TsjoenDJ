@@ -146,6 +146,8 @@ final class StemNetwork {
     static let bins = 1024
 
     private let device: MPSGraphDevice
+    /// One for all pieces: without it every run makes its own, and their memory is never given back.
+    private let queue: any MTLCommandQueue
     private let graph: MPSGraph
     private let input: MPSGraphTensor
     private let drums: MPSGraphTensor
@@ -154,7 +156,7 @@ final class StemNetwork {
     private static let noGPU = DecodeError(errorDescription: "This Mac’s graphics chip could not be used to separate drums and bass.")
 
     init(_ checkpoint: Checkpoint) throws {
-        guard let metal = MTLCreateSystemDefaultDevice() else { throw Self.noGPU }
+        guard let metal = MTLCreateSystemDefaultDevice(), let queue = metal.makeCommandQueue() else { throw Self.noGPU }
         let g = MPSGraph()
         let input = g.placeholder(shape: Self.shape([1, Self.frames, Self.bins, 2]), dataType: .float32, name: nil)
         // Four networks for the four instruments; the masks share the energy between them.
@@ -166,7 +168,7 @@ final class StemNetwork {
         func mask(_ i: Int) -> MPSGraphTensor {
             g.division(g.addition(powers[i], g.constant(tiny / 4, dataType: .float32), name: nil), total, name: nil)
         }
-        (device, graph, self.input, drums, bass) = (MPSGraphDevice(mtlDevice: metal), g, input, mask(1), mask(2))
+        (device, self.queue, graph, self.input, drums, bass) = (MPSGraphDevice(mtlDevice: metal), queue, g, input, mask(1), mask(2))
     }
 
     private static func shape(_ s: [Int]) -> [NSNumber] { s.map { NSNumber(value: $0) } }
@@ -251,7 +253,7 @@ final class StemNetwork {
     func masks(_ magnitudes: [Float]) throws -> (drums: [Float], bass: [Float]) {
         let feed = magnitudes.withUnsafeBufferPointer { Data(buffer: $0) }
         let data = MPSGraphTensorData(device: device, data: feed, shape: Self.shape([1, Self.frames, Self.bins, 2]), dataType: .float32)
-        let results = graph.run(feeds: [input: data], targetTensors: [drums, bass], targetOperations: nil)
+        let results = graph.run(with: queue, feeds: [input: data], targetTensors: [drums, bass], targetOperations: nil)
         func read(_ t: MPSGraphTensor) throws -> [Float] {
             guard let r = results[t] else { throw Self.noGPU }
             var out = [Float](repeating: 0, count: magnitudes.count)

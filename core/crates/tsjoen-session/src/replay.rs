@@ -32,11 +32,14 @@ fn replayed(c: &Command) -> bool {
     )
 }
 
-/// Points a command at today's working files. `None` when the audio is not there.
+/// Points a command at today's working files. `None` when it can't be done without them.
 fn with_sources(c: &Command, sources: &Sources) -> Option<Command> {
     Some(match c {
         Command::Load { deck, track } => {
-            let pcm = sources.tracks.get(&track.track_id)?;
+            let Some(pcm) = sources.tracks.get(&track.track_id) else {
+                // Not the track before it once more.
+                return Some(Command::Eject { deck: *deck });
+            };
             let mut track = track.clone();
             track.pcm.clone_from(pcm);
             Command::Load { deck: *deck, track }

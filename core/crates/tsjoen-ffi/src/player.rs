@@ -191,13 +191,17 @@ pub trait PlayerListener: Send + Sync {
     /// The answer to a grab onto sampler pad `slot`, saved at the path `pcm`: on the pad as a
     /// loop at `bpm`, or `None` when it failed (`problem` says why).
     fn grabbed(&self, slot: u8, pcm: String, bpm: Option<f64>);
+    /// The output moved to another sample rate, so the recording goes on in the new file `path`.
+    fn recording_continues(&self, path: String);
+    /// The replay or the take ended by itself, because the engine started over.
+    fn replay_stopped(&self);
 }
 
 #[derive(uniffi::Object)]
 pub struct Player {
     client: Arc<Client>,
     listener: Arc<dyn PlayerListener>,
-    replaying: AtomicBool,
+    replaying: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -226,8 +230,16 @@ impl Player {
         let slot = me.clone();
         let events = listener.clone();
         let listener = events.clone();
+        let replaying = Arc::new(AtomicBool::new(false));
+        let replays = replaying.clone();
         let client = Client::start(Path::new(engine), Path::new(directory), silent, move |e| match e {
-            Event::Connected { state, restored } => listener.connected((*state).into(), restored),
+            Event::Connected { state, restored } => {
+                listener.connected((*state).into(), restored);
+                if restored {
+                    replays.store(false, Ordering::Release);
+                    listener.replay_stopped();
+                }
+            }
             Event::Lost => listener.lost(),
             Event::Output(o) => listener.output_changed(OutputStatus {
                 name: o.name,
@@ -251,12 +263,17 @@ impl Player {
                 }
             }
             Event::Take(entries) => listener.take(Arc::new(Take { entries })),
+            Event::RecordingContinues(path) => listener.recording_continues(path.to_string_lossy().into_owned()),
+            Event::ReplayStopped => {
+                replays.store(false, Ordering::Release);
+                listener.replay_stopped();
+            }
             Event::Grabbed { slot, pcm, bpm } => listener.grabbed(slot, pcm.to_string_lossy().into_owned(), bpm),
         })
         .map_err(CoreError::new)?;
         let _ = me.set(client.clone());
         let _ = CLIENT.set(client.clone());
-        Ok(Arc::new(Self { client, listener: events, replaying: AtomicBool::new(false) }))
+        Ok(Arc::new(Self { client, listener: events, replaying }))
     }
 
     /// Plays a set again from a cue. Touching a control that the audience hears takes over.

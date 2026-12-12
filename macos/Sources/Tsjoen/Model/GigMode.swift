@@ -50,32 +50,75 @@ final class GigMode {
         if warned.insert(key).inserted { model.tell(text, "exclamationmark.triangle.fill", problem: true) }
     }
 
-    /// A track about to end with nothing to follow: Automix takes over.
+    /// A track about to end with nothing to follow: Automix takes over, unless the DJ switched it
+    /// off during this track.
     private func rescue() {
         let playing = model.decks.filter(\.isPlaying)
-        guard playing.count == 1, let last = playing.first, last.remaining < 25, !last.isLooping, !model.assistant.isAutomixing, model.mixer.active == nil else { return }
+        guard playing.count == 1, let last = playing.first, !last.isLooping, !model.assistant.isAutomixing, model.mixer.active == nil else { return }
+        if let id = last.track?.id, id == model.assistant.refusedAt { return }
+        // A track that stands ready is one the DJ means to start: that gets until the very end.
+        let isReady = model.decks.contains { $0 !== last && model.mixer.isFresh($0) }
+        guard last.remaining < (isReady ? 6 : 25) else { return }
         // Too late for a long blend.
         model.mixer.recipe = .bassSwap
         model.assistant.isAutomixing = true
-        model.tell("Nothing was lined up, so Automix is keeping the music going.", "infinity")
+        model.tell(isReady ? "Nothing was started, so Automix is keeping the music going." : "Nothing was lined up, so Automix is keeping the music going.", "infinity")
     }
 
-    /// Mixes into something that fits, now.
+    /// Sorts it out, now: one track clean when several clash, else a mix into something that fits.
     func panic() {
+        let mix = model.mixer.active
         model.mixer.cancel()
-        model.assistant.isAutomixing = true
         model.mixer.recipe = .bassSwap
-        if model.mixer.pair != nil {
-            model.mixer.toggle(everyBars: 1)
-        } else if let next = model.assistant.suggestions.first?.track, let deck = model.decks.first(where: { !$0.isPlaying }) {
-            model.load(next, on: deck)
-            Task {
-                // The first seconds of a track are ready almost at once.
-                for _ in 0..<100 where model.mixer.pair == nil { try? await Task.sleep(for: .milliseconds(50)) }
-                model.mixer.toggle(everyBars: 1)
-            }
+        model.assistant.isAutomixing = true
+        let playing = model.allDecks.filter(\.isPlaying)
+        let done = { (what: String) in self.model.tell("\(what) Touch Auto to take over again.", "lifepreserver.fill") }
+        if playing.count > 1 {
+            // The track that was coming in, else the one that plays longest.
+            let keep = playing.first { $0 === mix?.to } ?? playing.max { $0.remaining < $1.remaining } ?? playing[0]
+            clean(keep)
+            for deck in playing where deck !== keep { fadeOut(deck) }
+            return done("Deck \(keep.ink.letter) plays on and the rest fades out.")
         }
-        model.tell("Tsjoen DJ has taken over. Touch Auto to take it back.", "lifepreserver.fill")
+        guard !playing.isEmpty else {
+            if model.decks.contains(where: \.isLoaded) { return done("Automix starts the music.") }
+            return model.tell("There is nothing to play. Load a track first.", "lifepreserver.fill", problem: true)
+        }
+        clean(playing[0])
+        if let to = model.mixer.pair?.to, model.mixer.isFresh(to) {
+            model.mixer.toggle(everyBars: 1, automatic: true)
+            return done("Mixing into “\(to.track?.title ?? "the next track")”.")
+        }
+        guard let next = model.assistant.suggestions.first?.track, let deck = model.decks.first(where: { !$0.isPlaying }) else {
+            return model.tell("No track fits after this one. Load one yourself.", "lifepreserver.fill", problem: true)
+        }
+        model.load(next, on: deck)
+        done("Mixing into “\(next.title)”.")
+        Task {
+            // The first seconds of a track are ready almost at once.
+            for _ in 0..<100 where deck.isPreparing || deck.track?.id != next.id { try? await Task.sleep(for: .milliseconds(50)) }
+            guard model.mixer.active == nil, model.mixer.pair?.to === deck else { return }
+            model.mixer.toggle(everyBars: 1, automatic: true)
+        }
+    }
+
+    private func clean(_ deck: Deck) {
+        (deck.fader, deck.low, deck.mid, deck.high, deck.filter) = (1, 0, 0, 0, 0)
+        if model.crossfader != 0.5 { model.crossfader = 0.5 }
+    }
+
+    private func fadeOut(_ deck: Deck) {
+        let (from, track) = (deck.fader, deck.track?.id)
+        Task {
+            for step in 1...30 {
+                guard deck.isPlaying, deck.track?.id == track else { return }
+                deck.fader = from * (1 - Float(step) / 30)
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            if deck.isPlaying { deck.togglePlay() }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !deck.isPlaying, deck.track?.id == track { deck.fader = 1 }
+        }
     }
 
     private func readPower() {

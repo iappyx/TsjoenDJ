@@ -77,15 +77,15 @@ pub unsafe extern "C" fn tsj_pcm_create(path: *const c_char, sample_rate: u32, f
 /// # Safety
 /// `writer` must come from `tsj_pcm_create`, and `samples` must hold `frames` stereo frames.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tsj_pcm_write(writer: *mut PcmWriter, samples: *const f32, frames: u64) {
+pub unsafe extern "C" fn tsj_pcm_write(writer: *mut PcmWriter, samples: *const f32, frames: u64) -> bool {
     // SAFETY: promised by the caller.
-    unsafe { (*writer).write(std::slice::from_raw_parts(samples, frames as usize * 2)) };
+    unsafe { (*writer).write(std::slice::from_raw_parts(samples, frames as usize * 2)) }
 }
 
 /// # Safety
 /// `writer` must come from `tsj_pcm_create` and not be used afterwards.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tsj_pcm_finish(writer: *mut PcmWriter) {
+pub unsafe extern "C" fn tsj_pcm_finish(writer: *mut PcmWriter) -> bool {
     // SAFETY: promised by the caller.
-    unsafe { Box::from_raw(writer) }.finish();
+    unsafe { Box::from_raw(writer) }.finish()
 }

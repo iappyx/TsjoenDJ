@@ -42,6 +42,10 @@ pub enum Event {
         pcm: PathBuf,
         bpm: Option<f64>,
     },
+    /// The recording goes on in this new file, because the output moved to another sample rate.
+    RecordingContinues(PathBuf),
+    /// The engine stopped a replay or a take by itself.
+    ReplayStopped,
 }
 
 pub struct Client {
@@ -235,6 +239,8 @@ impl Client {
                         drop(state);
                         on_event(Event::Replayed(commands));
                     }
+                    FromEngine::RecordingContinues { path } => on_event(Event::RecordingContinues(path)),
+                    FromEngine::ReplayStopped => on_event(Event::ReplayStopped),
                     FromEngine::Take(entries) => on_event(Event::Take(entries)),
                     FromEngine::Grabbed { slot, pcm, bpm } => on_event(Event::Grabbed { slot, pcm, bpm }),
                     FromEngine::Replaced => {

@@ -45,7 +45,9 @@ struct CrateRule: Identifiable, Equatable {
     /// The search words for this rule.
     var token: String? {
         let quoted = { (s: String) in s.contains(" ") ? "\"\(s)\"" : s }
-        let (a, b) = (a.trimmingCharacters(in: .whitespaces), b.trimmingCharacters(in: .whitespaces))
+        var (a, b) = (a.trimmingCharacters(in: .whitespaces), b.trimmingCharacters(in: .whitespaces))
+        // A decimal comma, as many keyboards and the app itself write it.
+        if field == .bpm || field == .energy { (a, b) = (a.replacingOccurrences(of: ",", with: "."), b.replacingOccurrences(of: ",", with: ".")) }
         switch field {
         case .bpm: return a.isEmpty && b.isEmpty ? nil : "bpm:\(a.isEmpty ? "0" : a)-\(b.isEmpty ? "999" : b)"
         case .key: return a.isEmpty ? nil : "key:\(a.replacingOccurrences(of: " ", with: ""))"

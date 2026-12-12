@@ -20,6 +20,10 @@ extension AppModel {
             browser.add(urls.compactMap { known[$0.path] }, to: crate)
             return
         }
+        if let deck, crate == nil, urls.count == 1, let id = known[urls[0].path], let track = try? library.track(id: id) {
+            load(track, on: deck)
+            return
+        }
         let folders = urls.contains { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
         importing = (0, 0)
         let progress = ScanProgress { [weak self] done, total in self?.scanned(done, total) }
@@ -30,10 +34,10 @@ extension AppModel {
             browser.reload()
             switch result {
             case .success(let ids):
-                if ids.isEmpty, !folders {
+                if ids.isEmpty {
                     tell("There is no music in what you dropped. Drop audio files or folders.", "questionmark.folder.fill", problem: true)
                 }
-                if let deck, let id = ids.first, let track = try? library.track(id: id) { load(track, on: deck) }
+                if let deck, !folders, let id = ids.first, let track = try? library.track(id: id) { load(track, on: deck) }
                 if let crate { browser.add(ids, to: crate) }
             case .failure(let error): tell(error.plain, "exclamationmark.triangle.fill", problem: true)
             }
@@ -143,25 +147,33 @@ extension AppModel {
             try? await Task.sleep(for: .seconds(2))
             return true
         }
-        let waiting = Int((try? library.waiting()) ?? 0)
-        if analyzing != waiting { analyzing = waiting }
         // The grid of a loaded track must not change under the DJ's hands.
         let loaded = allDecks.compactMap { $0.track?.id }
-        guard let track = (try? library.unanalyzed(skip: loaded + claimed, limit: 1))?.first else {
+        let skip = loaded + claimed
+        // Off the main thread: this takes long in a large library, or when a drive does not answer.
+        let (waiting, next, isLocal) = await Task.detached(priority: .utility) {
+            let next = (try? library.unanalyzed(skip: skip, limit: 1))?.first
+            return (Int((try? library.waiting()) ?? 0), next, lane == 0 || next.map { Self.isLocal($0.path) } ?? true)
+        }.value
+        guard !Task.isCancelled else { return false }
+        if analyzing != waiting { analyzing = waiting }
+        guard let track = next else {
             guard waiting > 0, !claimed.isEmpty || !loaded.isEmpty else { return false }
             try? await Task.sleep(for: .seconds(3))
             return true
         }
         // A network drive gives one file at a time its full speed; several at once crawl.
-        if lane > 0, !Self.isLocal(track.path) {
+        if !isLocal {
             try? await Task.sleep(for: .seconds(30))
             return true
         }
+        // Meanwhile another lane may have taken it, or the DJ.
+        guard decksReading == 0, !gig.isOn, !claimed.contains(track.id), !allDecks.contains(where: { $0.track?.id == track.id }) else { return true }
         await analyze(track)
         return true
     }
 
-    private static func isLocal(_ path: String) -> Bool {
+    private nonisolated static func isLocal(_ path: String) -> Bool {
         (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal ?? true
     }
 
@@ -172,16 +184,16 @@ extension AppModel {
         defer { claimed.remove(track.id) }
         let pcm = places.working.appending(path: "analysis-\(UUID().uuidString.prefix(8)).pcm")
         defer { try? FileManager.default.removeItem(at: pcm) }
-        var asleep = false
+        var broken = true
         for await message in Worker.run(source: track.path, pcm: pcm, waveform: places.waveform(track.id), analyze: true, urgent: urgent) {
             if case .analysis(let analysis) = message {
                 store(analysis, for: track.id)
                 return
             }
-            if case .failed(let reason) = message, reason.hasPrefix(Worker.driveAsleep) { asleep = true }
+            if case .failed(let reason) = message { broken = Worker.isBroken(reason) }
         }
-        // A network drive that went to sleep is not a broken file.
-        if !Task.isCancelled, !asleep, FileManager.default.isReadableFile(atPath: track.path) {
+        // A network drive that went to sleep or a full disk is not a broken file.
+        if !Task.isCancelled, broken, await Self.isReadable(track.path) {
             try? library.markFailed(id: track.id)
             if let failed = try? library.track(id: track.id) { browser.refresh(failed) }
         } else {
@@ -200,6 +212,8 @@ extension AppModel {
         }
         let loaded = Set(allDecks.compactMap { $0.track?.id })
         for id in ids {
+            // Really from the start: also what macOS heard in it before.
+            try? FileManager.default.removeItem(at: places.hints(id))
             guard let track = try? library.track(id: id) else { continue }
             browser.refresh(track)
             if loaded.contains(id), !claimed.contains(id) { Task { await analyze(track, urgent: true) } }

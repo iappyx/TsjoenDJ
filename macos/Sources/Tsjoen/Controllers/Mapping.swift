@@ -185,31 +185,40 @@ struct ControllerMap: Codable, Equatable, Sendable {
 
 /// Reads the values of controls: fine faders, turning wheels, and taking over from the screen.
 struct Reader {
-    /// Most significant halves of 14-bit controls, by control 0–31.
-    private var high: [Control: UInt16] = [:]
+    private struct Source: Hashable {
+        var device: String
+        var control: Control
+    }
+    /// Most significant halves of 14-bit controls, by controller and control 0–31.
+    private var high: [Source: UInt16] = [:]
     /// Controls that have caught up with the value on screen.
     private var engaged: Set<Function> = []
     /// Where the control last was, 0 to 1.
     private var last: [Function: Double] = [:]
 
-    /// A fader or knob position from 0 to 1. Uses the second half of 14-bit pairs when they come.
-    mutating func position(_ m: MIDIMessage) -> Double {
+    private static func coarse(_ m: MIDIMessage) -> Source {
+        Source(device: m.device, control: Control(channel: m.channel, kind: .control, number: m.number - 32))
+    }
+
+    /// A fader or knob position from 0 to 1. With `isFine` the message is the second half of a
+    /// 14-bit pair; a control 32 to 63 with a link of its own is not.
+    mutating func position(_ m: MIDIMessage, isFine: Bool = false) -> Double {
         switch m.kind {
         case .pitchBend: return Double(m.value) / 16_383
         case .note: return Double(m.value) / 127
         case .control:
             // Controls 32 to 63 carry the fine half of 0 to 31.
-            if m.number >= 32, m.number < 64, let h = high[Control(channel: m.channel, kind: .control, number: m.number - 32)] {
+            if isFine, m.number >= 32, m.number < 64, let h = high[Self.coarse(m)] {
                 return Double(h << 7 | m.value) / 16_383
             }
-            if m.number < 32 { high[Control(m)] = m.value }
+            if m.number < 32 { high[Source(device: m.device, control: Control(m))] = m.value }
             return Double(m.value) / 127
         }
     }
 
     /// Whether a message is the fine half of a 14-bit pair, which `position` already uses.
     func isFineHalf(_ m: MIDIMessage) -> Bool {
-        m.kind == .control && m.number >= 32 && m.number < 64 && high[Control(channel: m.channel, kind: .control, number: m.number - 32)] != nil
+        m.kind == .control && m.number >= 32 && m.number < 64 && high[Self.coarse(m)] != nil
     }
 
     /// Steps of a turn: positive is clockwise.

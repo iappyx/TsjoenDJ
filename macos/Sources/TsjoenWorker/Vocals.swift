@@ -81,6 +81,7 @@ struct VoiceSeparator {
         var read = 0
         var skip = delay
         var written = 0
+        var full = false
         var interleaved = [Float](repeating: 0, count: Int(Self.block) * 2)
         try run(wet: 100) { buffer in
             let n = min(Int(buffer.frameLength), frames - read)
@@ -102,12 +103,16 @@ struct VoiceSeparator {
                     interleaved[i * 2] = channels[0][from + i]
                     interleaved[i * 2 + 1] = channels[1][from + i]
                 }
-                tsj_pcm_write(writer, interleaved, UInt64(n))
+                guard tsj_pcm_write(writer, interleaved, UInt64(n)) else {
+                    full = true
+                    return false
+                }
                 if written == 0 { started() }
                 written += n
             }
             return written < frames
         }
+        if full { throw DecodeError.noRoom }
     }
 }
 
@@ -123,10 +128,10 @@ func separateVocals(_ pcm: String, to target: String) throws {
         throw DecodeError(errorDescription: "This track is not ready for separating its voice.")
     }
     guard let writer = tsj_pcm_create(target, rate, frames) else {
-        throw DecodeError(errorDescription: "There is no room on the disk to separate the voice.")
+        throw DecodeError.noRoom
     }
     // Finishing would mark a half-made file as complete, so on failure it is left as it is.
     try separator.separate(samples, frames: Int(frames), to: writer) { report(.opened(sampleRate: Double(rate), frames: Int64(frames))) }
-    tsj_pcm_finish(writer)
+    guard tsj_pcm_finish(writer) else { throw DecodeError.noRoom }
     report(.decoded)
 }

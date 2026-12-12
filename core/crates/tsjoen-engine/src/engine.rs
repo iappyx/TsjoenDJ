@@ -434,7 +434,7 @@ impl Engine {
             C::Cue { pressed, .. } => d.cue(pressed, quantize, sinc),
             C::Seek { sample, .. } => d.seek(sample, quantize, sinc),
             C::BeatJump { beats, .. } => d.beat_jump(beats, sinc),
-            C::HotCue { index, .. } => d.hot_cue(index, quantize, sinc),
+            C::HotCue { index, .. } => d.hot_cue(index, quantize, leader, sinc),
             C::SetHotCue { index, sample, .. } => d.set_hot_cue(index, sample),
             C::Loop { beats, .. } => d.set_loop(beats, quantize, sinc),
             C::LoopScale { factor, .. } => d.scale_loop(factor, sinc),

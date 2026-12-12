@@ -848,7 +848,12 @@ fn guess(a: &Play, b: &Play, start: u64, end: u64, moments: &[Moment], version: 
 }
 
 /// Stretches where `test` holds for at least `shortest` frames; gaps up to `bridge` are ignored.
-fn runs(moments: &[Moment], shortest: u64, bridge: u64, test: impl Fn(&Moment) -> bool) -> Vec<(u64, u64)> {
+fn runs<'a>(
+    moments: impl IntoIterator<Item = &'a Moment>,
+    shortest: u64,
+    bridge: u64,
+    test: impl Fn(&Moment) -> bool,
+) -> Vec<(u64, u64)> {
     let mut out: Vec<(u64, u64)> = vec![];
     let mut open: Option<(u64, u64)> = None;
     for m in moments {
@@ -1002,11 +1007,11 @@ fn issues(
         });
     }
     if let (Some(first), Some(last)) = (plays.iter().map(|p| p.start).min(), plays.iter().map(|p| p.end).max()) {
-        for (s, e) in runs(moments, r * 3, 0, |m| m.frame > first && m.frame < last && m.point.peak < 0.003) {
-            let idle = moments
-                .iter()
-                .filter(|m| m.frame >= s && m.frame <= e)
-                .all(|m| m.point.decks.iter().all(|d| !d.playing()));
+        let step = moments.first().map_or(0, |m| m.frame);
+        for (s, e) in runs(moments, r * 3, step, |m| m.frame > first && m.frame < last && m.point.peak < 0.003) {
+            // A track often fades before it stops; only where nothing plays can time be taken out.
+            let quiet = moments.iter().filter(|m| m.frame >= s && m.frame <= e);
+            let idle = runs(quiet, r * 2, step, |m| m.point.decks.iter().all(|d| !d.playing()));
             out.push(Issue {
                 question: false,
                 kind: IssueKind::Silence,
@@ -1014,7 +1019,10 @@ fn issues(
                 end: e,
                 deck: None,
                 text: format!("Silence for {:.0} s", secs(s, e)),
-                fix: idle.then(|| Fix { label: "Remove the silence".into(), edit: Edit::Cut { from: s, to: e } }),
+                fix: idle.first().map(|(from, to)| Fix {
+                    label: "Remove the silence".into(),
+                    edit: Edit::Squeeze { from: *from, to: *to },
+                }),
             });
         }
     }

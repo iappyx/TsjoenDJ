@@ -27,7 +27,7 @@ struct TopBar: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Ink.dim)
                 .padding(.leading, 86)
-            activity
+            activity(compact: compact)
             Spacer()
             if model.gig.isOn { HealthView(model: model).fixedSize().transition(.opacity) }
             GlassEffectContainer(spacing: 8) {
@@ -114,25 +114,27 @@ struct TopBar: View {
         if compact { Label(text, systemImage: icon).labelStyle(.iconOnly) } else { Label(text, systemImage: icon).labelStyle(.titleAndIcon) }
     }
 
-    @ViewBuilder private var activity: some View {
+    /// In the compact bar only the spinner shows; the words are in its hint.
+    @ViewBuilder private func activity(compact: Bool) -> some View {
         if let importing = model.importing {
-            status(importing.total > 0 ? "Adding \(importing.done) of \(importing.total)" : "Adding music", "Music is being added to your library. You can keep playing meanwhile.")
-        } else if model.analyzing > 0 {
+            status(importing.total > 0 ? "Adding \(importing.done) of \(importing.total)" : "Adding music", compact: compact, "Music is being added to your library. You can keep playing meanwhile.")
+        } else if model.analyzing > 0, !model.gig.isOn {
+            // Gig mode holds the analysis back, so nothing is going on.
             status(
-                "Analysing, \(model.analyzing.formatted()) \(model.analyzing == 1 ? "track" : "tracks") to go",
+                "Analysing, \(model.analyzing.formatted()) \(model.analyzing == 1 ? "track" : "tracks") to go", compact: compact,
                 "Finding tempo, beats, key and loudness of new tracks, in the background. You can keep playing.")
         } else if !model.isConnected {
-            status("Starting the audio engine", "The part that makes the sound is starting. This takes a moment.")
+            status("Starting the audio engine", compact: compact, "The part that makes the sound is starting. This takes a moment.")
         }
     }
 
-    private func status(_ text: String, _ hint: String) -> some View {
+    private func status(_ text: String, compact: Bool, _ hint: String) -> some View {
         HStack(spacing: 7) {
             ProgressView().controlSize(.mini)
-            Text(text).font(.system(size: 12)).monospacedDigit().foregroundStyle(Ink.dim)
+            if !compact { Text(text).font(.system(size: 12)).monospacedDigit().foregroundStyle(Ink.dim).lineLimit(1) }
         }
         .padding(.leading, 8)
-        .hint(hint)
+        .hint(compact ? "\(text). \(hint)" : hint)
         .transition(.opacity)
     }
 }

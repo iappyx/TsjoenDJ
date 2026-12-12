@@ -186,7 +186,8 @@ struct TrackTable: NSViewRepresentable {
         func tableView(_ table: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { RowView() }
 
         func tableView(_ table: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-            track(row).map { NSURL(fileURLWithPath: $0.path) }
+            // Saying that it is a file saves a look at the drive, which may not answer.
+            track(row).map { NSURL(fileURLWithPath: $0.path, isDirectory: false) }
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {

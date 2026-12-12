@@ -14,6 +14,13 @@ enum WorkerMessage: Codable, Sendable {
 enum Worker {
     /// How the worker's message starts when a network drive does not answer. Must match the worker.
     static let driveAsleep = "The music drive does not answer"
+    /// How it starts when the disk is full. Must match the worker.
+    static let diskFull = "There is no room on the disk"
+
+    /// Whether a failure says something about the file itself, not about the drive or the disk.
+    static func isBroken(_ reason: String) -> Bool {
+        !reason.hasPrefix(driveAsleep) && !reason.hasPrefix(diskFull) && !reason.contains("No space left")
+    }
 
     /// `urgent` is for a track somebody is waiting for, such as one loaded on a deck. Background
     /// analysis must never compete with the music.
@@ -84,9 +91,24 @@ struct WorkingFiles: Sendable {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         guard let ok = names.first(where: { $0.hasPrefix("\(id)-") && $0.hasSuffix(".pcm.ok") }) else { return nil }
         let pcm = folder.appending(path: String(ok.dropLast(3)))
-        guard FileManager.default.fileExists(atPath: pcm.path) else { return nil }
+        guard Self.isSound(pcm) else {
+            remove(pcm)
+            return nil
+        }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: pcm.path)
         return pcm
+    }
+
+    /// Whether a working file has its header and is as long as that says. One that a full disk
+    /// cut short does not, and is decoded again. Must match `tsjoen-media`.
+    static func isSound(_ pcm: URL) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: pcm), let head = try? file.read(upToCount: 24), head.count == 24,
+            let size = try? file.seekToEnd()
+        else { return false }
+        try? file.close()
+        let word = { (i: Int) in head.dropFirst(i * 8).prefix(8).reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) } }
+        let (magic, frames) = (word(0), word(2))
+        return magic == 0x3130_4D43_504A_4E00 && frames < UInt64.max / 16 && size == 16_384 + frames * 8
     }
 
     /// A new name every time: the engine may still play an older file of the same track, and a

@@ -113,26 +113,17 @@ extension AppModel {
         let (drums, bass) = (working.drums(of: pcm), working.bass(of: pcm))
         if working.isComplete(drums), working.isComplete(bass) { return (drums, bass) }
         guard drumsBass.isReady else { return nil }
-        for await message in Worker.drumsBass(of: pcm, drums: drums, bass: bass, model: drumsBass.folder) {
-            if case .decoded = message {
-                working.markComplete(drums)
-                working.markComplete(bass)
-                return (drums, bass)
-            }
-        }
-        return nil
+        let job = drumsBassJob(of: pcm)
+        partJobs[drums]?.isForReplay = true
+        return await job.value ? (drums, bass) : nil
     }
 
     /// The separated voice of a working file, made if needed.
     func voiceFile(for pcm: URL) async -> URL? {
         let target = working.voice(of: pcm)
         if working.isComplete(target) { return target }
-        for await message in Worker.vocals(of: pcm, to: target) {
-            if case .decoded = message {
-                working.markComplete(target)
-                return target
-            }
-        }
-        return nil
+        let job = voiceJob(of: pcm)
+        partJobs[target]?.isForReplay = true
+        return await job.value ? target : nil
     }
 }

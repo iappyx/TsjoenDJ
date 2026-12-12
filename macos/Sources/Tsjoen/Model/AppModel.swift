@@ -57,7 +57,10 @@ final class AppModel {
     /// The model that separates drums and bass, once somebody has downloaded it.
     let drumsBass: DrumsBassModel
     @ObservationIgnored var loads: [Int: Task<Void, Never>] = [:]
+    /// Tracks being taken apart now, by the first file that comes out.
+    @ObservationIgnored var partJobs: [URL: PartJob] = [:]
     @ObservationIgnored var background: [Task<Void, Never>] = []
+    @ObservationIgnored private var waitingForBackup: Task<Void, Never>?
     /// Decks still reading their track from its file; the background analysis waits for them.
     @ObservationIgnored var decksReading = 0
     /// Which set of background lanes is current; an older lane that ends late leaves a newer set alone.
@@ -136,6 +139,7 @@ final class AppModel {
         do {
             try places.prepare()
             // A backup chosen in Settings goes in before the library is opened.
+            let restoring = restorePending(library: places.library.path)
             do {
                 if let kept = try finishRestore(library: places.library.path, backups: places.backups.path) {
                     tell("The backup is back. The library you had is kept in Backups as “\(URL(fileURLWithPath: kept).lastPathComponent)”.", "clock.arrow.circlepath")
@@ -143,6 +147,8 @@ final class AppModel {
             } catch {
                 tell("The backup could not be restored: \(error.plain) Your library is as it was.", "exclamationmark.triangle.fill", problem: true)
             }
+            // Waveforms and decoded tracks go by number, and the numbers are those of the backup now.
+            if restoring, !restorePending(library: places.library.path) { places.forgetTracks() }
             library = try Library.open(path: places.library.path)
         } catch {
             tell("The library can’t be opened: \(error.plain)", "exclamationmark.triangle.fill", problem: true)
@@ -155,13 +161,14 @@ final class AppModel {
             let busy = Set(allDecks.compactMap { $0.track?.id }).union(claimed)
             let done = ids.filter { !busy.contains($0) }
             for id in done {
-                try? FileManager.default.removeItem(at: places.waveform(id))
+                for file in [places.waveform(id), places.hints(id)] { try? FileManager.default.removeItem(at: file) }
                 for _ in 0..<8 {
                     guard let pcm = working.find(id) else { break }
                     working.remove(pcm)
                 }
             }
             try? library.clearStale(tracks: done)
+            analyzeInBackground()
         }
         browser.reload()
         // A scripted run never reaches a speaker, however it was started: people may be asleep.
@@ -183,6 +190,21 @@ final class AppModel {
         controllers.start()
         logStore.refresh()
         if !Harness.isActive { backUp() }
+        NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.newDay() }
+        }
+    }
+
+    /// Makes the backup of a day that began while the app was open, once the music has stopped.
+    private func newDay() {
+        waitingForBackup?.cancel()
+        waitingForBackup = Task {
+            while gig.isOn || allDecks.contains(where: \.isPlaying) {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { return }
+            }
+            backUp()
+        }
     }
 
     /// Makes today's backup of the library, unless there is one; says so when it fails.
@@ -203,11 +225,29 @@ final class AppModel {
         rescan()
     }
 
-    func quit() {
+    /// With `keepsPlaying` the engine plays on without the app, until the app is opened again and
+    /// takes over. Nobody could switch the microphone off in the meantime, so it goes off now.
+    func quit(keepsPlaying: Bool = false) {
         background.forEach { $0.cancel() }
-        player?.quit()
+        if keepsPlaying {
+            assistant.isAutomixing = false
+            mixer.settle()
+            mic.switchOff()
+            player?.close()
+        } else {
+            player?.quit()
+        }
         // One file again, without `-wal`: a backup copied over it later can't be mixed with old changes.
         try? library?.close()
+    }
+
+    /// What happens to the music when the app is closed and it plays on.
+    var quitNote: String {
+        var note = "The tracks on the decks can play to their end without the app. Open Tsjoen DJ again to take over."
+        if mixer.active != nil { note += " The mix that is going on is finished at once." }
+        if assistant.isAutomixing { note += " Automix stops, so no new track follows." }
+        if isRecording { note += " The recording goes on." }
+        return note
     }
 
     // MARK: Two or four decks
@@ -256,7 +296,16 @@ final class AppModel {
             }
             return
         }
+        // The engine switches it off when the app is gone.
+        mic.switchOff()
         adopt(s)
+        // Splitting goes on where the app was closed, and the waveforms show it again.
+        for deck in allDecks {
+            guard let track = deck.track else { continue }
+            deck.pcm = deck.pcm ?? working.find(track.id)
+            Task { await separateVoice(of: track, on: deck) }
+            Task { await separateDrumsBass(of: track, on: deck) }
+        }
         (cueMix, headphones) = (s.cueMix, s.headphones)
         adopting = true
         (splitCue, outputUid, bufferFrames) = (s.splitCue, s.outputUid, s.bufferFrames)
@@ -325,6 +374,13 @@ final class AppModel {
     @ObservationIgnored var toldAnalysisNotSaved = false
 
     fileprivate func lost() { isConnected = false }
+
+    fileprivate func recordingContinues(_ url: URL) {
+        recordingURL = url
+        recordingResumesUntil = .now + 3
+        isRecording = true
+        tell("The audio device changed. The recording goes on in “\(url.lastPathComponent)”", "waveform.circle.fill")
+    }
 
     fileprivate func outputChanged(_ new: OutputStatus) {
         if new.fallback, output?.fallback != true {
@@ -422,6 +478,17 @@ final class AppModel {
 }
 
 /// Carries engine events from their background thread to the model.
+/// A run that takes parts out of a working file.
+struct PartJob {
+    let id: UUID
+    let pcm: URL
+    let task: Task<Bool, Never>
+    /// The first part is there, so it can be switched.
+    var isUsable = false
+    /// A replay waits for it, so it goes on when the track leaves the decks.
+    var isForReplay = false
+}
+
 private final class EngineListener: PlayerListener, @unchecked Sendable {
     private weak let model: AppModel?
     init(model: AppModel) { self.model = model }
@@ -432,6 +499,8 @@ private final class EngineListener: PlayerListener, @unchecked Sendable {
     }
     func connected(settings: MixerSettings, restored: Bool) { main { $0.connected(settings, restored: restored) } }
     func lost() { main { $0.lost() } }
+    func recordingContinues(path: String) { main { $0.recordingContinues(URL(fileURLWithPath: path)) } }
+    func replayStopped() { main { $0.replay?.interrupted() } }
     func outputChanged(output: OutputStatus) { main { $0.outputChanged(output) } }
     func devicesChanged(devices: [DeviceInfo]) { main { $0.devicesChanged(devices) } }
     func problem(message: String) { main { $0.problem(message) } }

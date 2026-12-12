@@ -7,9 +7,10 @@ import TsjoenCore
 final class SetLogs {
     /// What is known about one log file.
     struct Entry: Sendable {
-        /// Modification dates of the log and of its edits; a change means the file is read again.
+        /// Modification dates of the log, of its edits and of the logs that go on with it; a change
+        /// means the set is read again.
         var stamp: String
-        /// `nil` for a log without music.
+        /// `nil` for a log without music, and for one that goes on with the set of the log before it.
         var info: SetLogInfo?
     }
 
@@ -67,7 +68,10 @@ final class SetLogs {
         let files = FileManager.default
         guard let names = try? files.contentsOfDirectory(atPath: folder.path) else { return [:] }
         var out: [String: Entry] = [:]
-        for name in names where name.hasSuffix(".tsjlog") {
+        // Newest first: whether a log goes on with the one before it is known by the time that one's turn comes.
+        var later = ""
+        let ordered = names.filter { $0.hasSuffix(".tsjlog") }.sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        for name in ordered {
             let log = folder.appending(path: name)
             let set = log.deletingPathExtension().appendingPathExtension("tsjset")
             let stamp = [log, set.appending(path: "edits.bin")]
@@ -77,33 +81,15 @@ final class SetLogs {
                     let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
                     return "\(date):\(size)"
                 }
-                .joined(separator: "|")
+                .joined(separator: "|") + later
             if let entry = known[log.path], entry.stamp == stamp {
                 out[log.path] = entry
             } else {
-                out[log.path] = Entry(stamp: stamp, info: read(log, set))
+                out[log.path] = Entry(stamp: stamp, info: setLog(path: log.path))
             }
+            // Only the start of the file is read for this.
+            later = setLogContinues(path: log.path) ? "|" + stamp : ""
         }
         return out
-    }
-
-    /// Reads one log. The core reads whole folders, so this one gets a folder of its own, with
-    /// links to the log and to its edits.
-    private nonisolated static func read(_ log: URL, _ set: URL) -> SetLogInfo? {
-        let files = FileManager.default
-        let lone = files.temporaryDirectory.appending(path: "tsjoen-log-\(UUID().uuidString)", directoryHint: .isDirectory)
-        defer { try? files.removeItem(at: lone) }
-        do {
-            try files.createDirectory(at: lone, withIntermediateDirectories: true)
-            try files.createSymbolicLink(at: lone.appending(path: log.lastPathComponent), withDestinationURL: log)
-            if files.fileExists(atPath: set.path) {
-                try files.createSymbolicLink(at: lone.appending(path: set.lastPathComponent), withDestinationURL: set)
-            }
-        } catch {
-            return nil
-        }
-        guard var info = TsjoenCore.setLogs(folder: lone.path).first else { return nil }
-        info.path = log.path
-        return info
     }
 }

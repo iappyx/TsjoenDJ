@@ -115,16 +115,20 @@ impl Library {
     /// Reads an M3U or M3U8 playlist into a new crate. Files that do not exist are left out.
     pub fn import_playlist(&self, from: &Path, progress: &dyn Fn(Progress)) -> Result<CrateRow> {
         let bytes = std::fs::read(from)?;
-        // Old M3U files are Latin-1; every byte of that is the character with the same number.
-        let text = String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect());
+        let text = text_of(bytes);
         let folder = from.parent().unwrap_or(Path::new("/"));
         let files: Vec<PathBuf> = text
             .trim_start_matches('\u{feff}')
-            .lines()
+            .split(['\r', '\n'])
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| folder.join(l.strip_prefix("file://").map_or_else(|| l.to_string(), percent_decode)))
-            .filter(|p| p.is_file())
+            .filter_map(|l| {
+                let named = l.strip_prefix("file://localhost/").map(|l| percent_decode(&format!("/{l}")));
+                let named = named.or_else(|| l.strip_prefix("file://").map(percent_decode));
+                let path = folder.join(named.as_deref().unwrap_or(l));
+                // As Windows writes it: Music\Track.mp3.
+                [path, folder.join(l.replace('\\', "/"))].into_iter().find(|p| p.is_file())
+            })
             .map(|p| self.known_path(&p))
             .collect::<Result<_>>()?;
         if files.is_empty() {
@@ -187,10 +191,29 @@ impl Library {
 }
 
 /// `library.db` becomes `library.db<suffix>`.
-fn beside(library: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn beside(library: &Path, suffix: &str) -> PathBuf {
     let mut name = library.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// The highest track number a library ever used, as far as it knows.
+fn highest_id(db: &Connection) -> rusqlite::Result<i64> {
+    let known = db.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'track_ids'", [], |r| r.get(0));
+    let floor = if known? { "(SELECT max(floor) FROM track_ids)" } else { "0" };
+    let sql = format!("SELECT max((SELECT coalesce(max(id), 0) FROM tracks), {floor})");
+    db.query_row(&sql, [], |r| r.get(0))
+}
+
+/// New tracks of the library at `path` get numbers above `highest`, so that they do not get the
+/// waveform or the sound of another. When it is not known, above anything used so far.
+fn raise_floor(path: &Path, highest: Option<i64>) -> Result<()> {
+    let highest = highest.unwrap_or_else(|| now() * 1000);
+    let mut db = Connection::open(path)?;
+    let tx = db.transaction()?;
+    tx.execute("UPDATE track_ids SET floor = max(floor, ?1)", [highest])?;
+    tx.commit()?;
+    db.close().map_err(|(_, e)| e.into())
 }
 
 /// Restoring a backup. The library cannot be replaced while it is open, so a backup is first
@@ -219,11 +242,16 @@ impl Library {
                 if version > crate::SCHEMA_VERSION {
                     return Err(LibraryError::TooNew);
                 }
+                if version < crate::SCHEMA_VERSION {
+                    return Err(LibraryError::BadBackup("it was made by a test version from before 1.0.1".into()));
+                }
                 if tracks == 0 {
                     return Err(LibraryError::BadBackup("it is not a Tsjoen DJ library".into()));
                 }
             }
             std::fs::File::open(&part)?.sync_all()?;
+            // Left by a start that was cut short; it belongs to another file.
+            let _ = std::fs::remove_file(beside(library, ".restore-journal"));
             std::fs::rename(&part, beside(library, ".restore"))?;
             Ok(())
         })();
@@ -242,6 +270,7 @@ impl Library {
 
     /// Forgets a backup that was going to be restored.
     pub fn cancel_restore(library: &Path) -> Result<()> {
+        let _ = std::fs::remove_file(beside(library, ".restore-journal"));
         match std::fs::remove_file(beside(library, ".restore")) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -270,12 +299,14 @@ impl Library {
             .find(|p| !p.exists())
             .unwrap_or_else(|| backups.join("library before restore.db"));
         let had = library.exists();
+        let mut highest = None;
         if had {
             // Opening the library brings in what its own `-wal` file holds; the copy has it all.
             let copied = Connection::open(library).and_then(|db| {
                 let part = beside(&kept, ".part");
                 let _ = std::fs::remove_file(&part);
                 db.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
+                highest = Some(highest_id(&db)?);
                 db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
                 Ok(part)
             });
@@ -294,6 +325,7 @@ impl Library {
                 }
             }
         }
+        raise_floor(&staged, highest)?;
         for x in ["-wal", "-shm", "-journal"] {
             match std::fs::remove_file(beside(library, x)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -334,6 +366,20 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// The text of a playlist: UTF-8, UTF-16 as some Windows programs write it, or Latin-1, of which
+/// every byte is the character with the same number.
+fn text_of(bytes: Vec<u8>) -> String {
+    let wide = |from: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.as_chunks().0.iter().map(|c| from(*c)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        _ if bytes.starts_with(&[0xff, 0xfe]) => wide(u16::from_le_bytes),
+        _ if bytes.starts_with(&[0xfe, 0xff]) => wide(u16::from_be_bytes),
+        _ => String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect()),
+    }
 }
 
 fn percent_decode(s: &str) -> String {
