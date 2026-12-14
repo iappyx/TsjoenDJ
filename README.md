@@ -47,6 +47,11 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
 - **Any MIDI controller**: Settings ▸ Controllers asks you to press or move each control once. Jog wheels scratch and
   nudge, buttons light up, and knobs only take over once they reach the value on screen
 - Next Up: suggestions from your own library, with the reasons
+- **Find a Way There**: right-click a track and get a route to it from what is playing, in steps that each mix well in
+  tempo and key. Swap any step, save the route as a crate, or let Automix follow it
+- **Plan the Set**: see a crate as a set on a timeline, with its length, energy and tempo, and a green, orange or red
+  dot for every change. Drag tracks to reorder, fill a clashing gap with a track that fits both sides, and let Automix
+  play the set in order
 - A Mix button with seven transitions. They let one person sing at a time, and Acapella Mix puts the singer of one track
   over the music of the next
 - Automix, for when you want to dance too

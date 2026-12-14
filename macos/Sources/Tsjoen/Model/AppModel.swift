@@ -39,6 +39,7 @@ final class AppModel {
     private(set) var effectDecks: [UInt8] = [0b01, 0b10]
     @ObservationIgnored private(set) lazy var mixer = Mixer(model: self)
     @ObservationIgnored private(set) lazy var assistant = Assistant(model: self)
+    @ObservationIgnored private(set) lazy var setPlan = SetPlan(model: self)
     @ObservationIgnored private(set) lazy var gig = GigMode(model: self)
     @ObservationIgnored private(set) lazy var mic = Microphone(model: self, store: Harness.isActive ? nil : .standard)
     @ObservationIgnored private(set) lazy var controllers = Controllers(model: self, folder: places.support.appending(path: "Controllers", directoryHint: .isDirectory))
@@ -187,6 +188,7 @@ final class AppModel {
         mic.player = player
         analyzeInBackground()
         rescan()
+        watchDrives()
         controllers.start()
         logStore.refresh()
         if !Harness.isActive { backUp() }

@@ -557,6 +557,25 @@ impl Library {
         Ok(())
     }
 
+    /// Puts the tracks of a crate in the order of `order`; tracks in `order` that were not in the
+    /// crate join it there. Tracks of the crate that `order` leaves out follow, as they were.
+    pub fn set_crate_order(&self, crate_id: i64, order: &[i64]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let before: Vec<i64> = {
+            let mut stmt = tx.prepare("SELECT track_id FROM crate_tracks WHERE crate_id = ?1 ORDER BY position")?;
+            stmt.query_map([crate_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut seen = std::collections::HashSet::new();
+        let all: Vec<i64> = order.iter().chain(&before).copied().filter(|t| seen.insert(*t)).collect();
+        tx.execute("DELETE FROM crate_tracks WHERE crate_id = ?1", [crate_id])?;
+        for (i, t) in all.iter().enumerate() {
+            tx.execute("INSERT INTO crate_tracks VALUES (?1, ?2, ?3)", params![crate_id, t, i as i64 + 1])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn remove_from_crate(&self, crate_id: i64, track: i64) -> Result<()> {
         self.db()
             .execute("DELETE FROM crate_tracks WHERE crate_id = ?1 AND track_id = ?2", params![crate_id, track])?;

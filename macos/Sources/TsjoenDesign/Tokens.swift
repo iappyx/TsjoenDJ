@@ -67,6 +67,26 @@ public struct DeckInk: Sendable {
     public static var decks: [DeckInk] { DeckColors.shared.inks }
 }
 
+/// Colours of keys: one hue per place on the wheel, so neighbours look alike; major keys lighter.
+public enum KeyInk {
+    /// `code` as on the wheel, such as "8A"; grey when it is not a key.
+    public static func color(_ code: String?) -> Color {
+        guard let code, let number = Int(code.dropLast()), (1...12).contains(number) else { return Color.white.opacity(0.5) }
+        let major = code.hasSuffix("B")
+        return Color(hue: Double(number - 1) / 12, saturation: major ? 0.38 : 0.55, brightness: major ? 1 : 0.92)
+    }
+}
+
+/// Colours of how well two tracks follow each other.
+public enum FitInk {
+    public static let good = CueInk.colors[3]
+    public static let fair = Ink.warning
+    public static let clash = Ink.record
+    /// The lines of tempo and energy along a route or a set.
+    public static let tempo = CueInk.colors[5]
+    public static let energy = CueInk.colors[7]
+}
+
 public enum CueInk {
     public static let colors: [Color] = [0xFF5C7A, 0xFFB03A, 0xF5E663, 0x58D68D, 0x3FD0D6, 0x6C9BFF, 0xB388FF, 0xFF8AD8].map(Ink.rgb)
 }

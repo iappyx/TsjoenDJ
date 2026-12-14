@@ -51,9 +51,43 @@ extension AppModel {
         browser.reloadNowAndThen()
     }
 
+    /// Follows drives and network shares that come and go while the app is open, so their tracks
+    /// are missing only while they are away.
+    func watchDrives() {
+        let center = NSWorkspace.shared.notificationCenter
+        for (name, found) in [(NSWorkspace.didMountNotification, true), (NSWorkspace.didUnmountNotification, false)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+                MainActor.assumeIsolated { self?.drive(at: volume.path, found: found) }
+            }
+        }
+    }
+
+    /// A drive was connected (`found`) or went away at `path`.
+    func drive(at path: String, found: Bool) {
+        guard let library else { return }
+        Task {
+            // A network drive may take long to answer.
+            let changed = await Task.detached(priority: .utility) {
+                (try? found ? library.foundUnder(folder: path) : library.lostUnder(folder: path)) ?? 0
+            }.value
+            guard changed > 0 else { return }
+            browser.reload()
+            assistant.refresh()
+            if found { analyzeInBackground() }
+        }
+    }
+
     func rescan() {
         guard let library else { return }
         Task {
+            // Tracks marked missing whose drive is back can be used in seconds; walking all the
+            // folders for new files may take minutes on a network drive.
+            let back = await Task.detached { (try? library.foundUnder(folder: "/")) ?? 0 }.value
+            if back > 0 {
+                browser.reload()
+                assistant.refresh()
+            }
             await Task.detached { try? library.rescan(listener: ScanProgress { _, _ in }) }.value
             browser.reload()
             analyzeInBackground()

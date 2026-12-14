@@ -1,6 +1,9 @@
 //! The music library for Swift.
 use crate::{Analysis, CoreError, Grid, TimeRange, TrackSection};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tsjoen_assistant as assistant;
 use tsjoen_library::{self as lib, Library as Store};
 
@@ -326,6 +329,25 @@ impl Library {
         self.store.rescan(&|p| listener.progress(p.done, p.total)).map_err(CoreError::new)
     }
 
+    /// A drive was connected at `folder`: its missing tracks whose files are there are back.
+    /// Returns how many.
+    pub fn found_under(&self, folder: String) -> Result<u32> {
+        let n = self.store.found_under(Path::new(&folder)).map_err(CoreError::new)?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// The drive at `folder` went away: its tracks are missing. Returns how many.
+    pub fn lost_under(&self, folder: String) -> Result<u32> {
+        let n = self.store.lost_under(Path::new(&folder)).map_err(CoreError::new)?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// How many tracks have no file where the library expects it.
+    pub fn missing_count(&self) -> Result<u32> {
+        let n = self.store.missing().map_err(CoreError::new)?.len();
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
     /// Folders that `rescan` looks in.
     pub fn folders(&self) -> Result<Vec<String>> {
         let folders = self.store.folders().map_err(CoreError::new)?;
@@ -351,6 +373,11 @@ impl Library {
 
     pub fn add_to_crate(&self, id: i64, tracks: Vec<i64>) -> Result<()> {
         self.store.add_to_crate(id, &tracks).map_err(CoreError::new)
+    }
+
+    /// Puts the tracks of a crate in this order; tracks not in it yet join it in their place.
+    pub fn set_crate_order(&self, id: i64, tracks: Vec<i64>) -> Result<()> {
+        self.store.set_crate_order(id, &tracks).map_err(CoreError::new)
     }
 
     pub fn remove_from_crate(&self, id: i64, track: i64) -> Result<()> {
@@ -423,6 +450,37 @@ pub struct NextTrack {
     pub reasons: Vec<String>,
 }
 
+/// How well one track of a planned set follows the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SetFit {
+    Good,
+    Fair,
+    Clash,
+    /// One of the two is not analysed yet.
+    Unknown,
+}
+
+/// One change in a planned set.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SetLink {
+    pub fit: SetFit,
+    /// What there is to say about the change.
+    pub reasons: Vec<String>,
+    /// What makes it doable rather than good, or a clash.
+    pub problems: Vec<String>,
+    /// Seconds the two tracks may play together.
+    pub mix_seconds: f64,
+}
+
+/// A way from one track to another.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Route {
+    /// The tracks in between and the target, each judged against the one before.
+    pub steps: Vec<NextTrack>,
+    /// How many tracks are in between.
+    pub between: u32,
+}
+
 #[uniffi::export]
 impl Library {
     /// The best tracks to play after `from`. `skip` are ids not to suggest.
@@ -458,18 +516,116 @@ impl Library {
         Ok(out)
     }
 
-    /// A playable path from one track to another, with `between` tracks in between. Ends with
-    /// `to`; empty when there is none.
-    pub fn route(&self, from: i64, to: i64, between: u32, skip: Vec<i64>) -> Result<Vec<Track>> {
-        let ids = self
+    /// A playable route from one track to another: the tracks in between and `to` at the end,
+    /// each with its score and reasons from the one before. `between` tracks in between, or as
+    /// many as it takes (up to 8) when `None`. `skip` are ids not to use. `None` when there is
+    /// no route.
+    pub fn plan_route(&self, from: i64, to: i64, between: Option<u32>, skip: Vec<i64>) -> Result<Option<Route>> {
+        let missing = self.store.missing().map_err(CoreError::new)?;
+        let skip: Vec<i64> = skip.into_iter().chain(missing).collect();
+        let weights = assistant::Weights::default();
+        let found = self
             .store
             .with_mixables(|all| {
                 let find = |id| all.iter().find(|t| t.id == id);
-                assistant::plan(find(from)?, find(to)?, between as usize, all, &assistant::Weights::default(), &skip)
+                let (a, b) = (find(from)?, find(to)?);
+                let tries = match between {
+                    Some(n) => n as usize..=n as usize,
+                    None => assistant::steps_between(a, b)..=8,
+                };
+                tries.into_iter().find_map(|n| {
+                    let ids = assistant::plan(a, b, n, all, &weights, &skip)?;
+                    let mut before = a;
+                    let mut steps = vec![];
+                    for id in ids {
+                        let t = find(id)?;
+                        let (score, reasons) = assistant::judge(before, t, &weights)?;
+                        steps.push((id, score, reasons));
+                        before = t;
+                    }
+                    Some((n, steps))
+                })
+            })
+            .map_err(CoreError::new)?;
+        let Some((between, found)) = found else { return Ok(None) };
+        let mut steps = vec![];
+        for (id, score, reasons) in found {
+            let Some(track) = self.track(id)? else { return Ok(None) };
+            steps.push(NextTrack { track, score, reasons });
+        }
+        Ok(Some(Route { steps, between: between as u32 }))
+    }
+
+    /// How each track of `tracks` follows the one before: one link fewer than tracks.
+    pub fn judge_set(&self, tracks: Vec<i64>) -> Result<Vec<SetLink>> {
+        let weights = assistant::Weights::default();
+        self.store
+            .with_mixables(|all| {
+                let find = |id| all.iter().find(|t| t.id == id);
+                tracks
+                    .windows(2)
+                    .map(|pair| match (find(pair[0]), find(pair[1])) {
+                        (Some(a), Some(b)) => {
+                            let l = assistant::link(a, b, &weights);
+                            let fit = match l.fit {
+                                assistant::Fit::Good => SetFit::Good,
+                                assistant::Fit::Fair => SetFit::Fair,
+                                assistant::Fit::Clash => SetFit::Clash,
+                            };
+                            SetLink { fit, reasons: l.reasons, problems: l.problems, mix_seconds: l.mix_seconds }
+                        }
+                        _ => SetLink {
+                            fit: SetFit::Unknown,
+                            reasons: vec![],
+                            problems: vec!["not analysed yet".into()],
+                            mix_seconds: 0.0,
+                        },
+                    })
+                    .collect()
+            })
+            .map_err(CoreError::new)
+    }
+
+    /// One step of a route, `to` after `from`, with its score and reasons; `None` when they
+    /// cannot be mixed.
+    pub fn route_step(&self, from: i64, to: i64) -> Result<Option<NextTrack>> {
+        let judged = self
+            .store
+            .with_mixables(|all| {
+                let find = |id| all.iter().find(|t| t.id == id);
+                assistant::judge(find(from)?, find(to)?, &assistant::Weights::default())
+            })
+            .map_err(CoreError::new)?;
+        let Some((score, reasons)) = judged else { return Ok(None) };
+        Ok(self.track(to)?.map(|track| NextTrack { track, score, reasons }))
+    }
+
+    /// Tracks that fit between two tracks of a route, best first, for swapping the one there.
+    pub fn route_bridges(&self, before: i64, after: i64, skip: Vec<i64>, count: u32) -> Result<Vec<NextTrack>> {
+        let missing = self.store.missing().map_err(CoreError::new)?;
+        let skip: Vec<i64> = skip.into_iter().chain(missing).collect();
+        let found = self
+            .store
+            .with_mixables(|all| {
+                let find = |id| all.iter().find(|t| t.id == id);
+                Some(assistant::bridges(
+                    find(before)?,
+                    find(after)?,
+                    all,
+                    &assistant::Weights::default(),
+                    &skip,
+                    count as usize,
+                ))
             })
             .map_err(CoreError::new)?
             .unwrap_or_default();
-        ids.into_iter().filter_map(|id| self.track(id).transpose()).collect()
+        let mut out = vec![];
+        for s in found {
+            if let Some(track) = self.track(s.id)? {
+                out.push(NextTrack { track, score: s.score, reasons: s.reasons });
+            }
+        }
+        Ok(out)
     }
 }
 

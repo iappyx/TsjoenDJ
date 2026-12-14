@@ -21,6 +21,8 @@ struct LibraryView: View {
         let delete: () -> Void
     }
     @State private var smartEditor: SmartEditing?
+    /// Height of the list side, to see whether the planner and the list fit together.
+    @State private var height = 0.0
 
     /// A smart crate being made (`nil` crate) or changed.
     struct SmartEditing: Identifiable {
@@ -40,11 +42,18 @@ struct LibraryView: View {
                 Ink.hairline.frame(width: 1)
                 VStack(spacing: 0) {
                     header
-                    if browser.total == 0 { welcome } else if browser.tracks.isEmpty { nothing } else {
-                        TrackTable(model: model, browser: browser, revision: browser.revision, loaded: model.decks.map { $0.track?.id ?? 0 }, played: model.playedTonight)
+                    if showsPlan {
+                        SetPlanView(model: model, plan: model.setPlan, withList: bothFit)
+                        if bothFit { Ink.hairline.frame(height: 1) }
+                    }
+                    if !showsPlan || bothFit {
+                        if browser.total == 0 { welcome } else if browser.tracks.isEmpty { nothing } else {
+                            TrackTable(model: model, browser: browser, revision: browser.revision, loaded: model.decks.map { $0.track?.id ?? 0 }, played: model.playedTonight)
+                        }
                     }
                     footer
                 }
+                .onGeometryChange(for: Double.self) { $0.size.height } action: { height = $0 }
             }
         }
         .overlay {
@@ -89,13 +98,14 @@ struct LibraryView: View {
                 }
                 .padding(EdgeInsets(top: 12, leading: 10, bottom: 2, trailing: 8))
                 ForEach(browser.crates, id: \.id) { c in
-                    item(c.name, "shippingbox", Int(c.count), selected: browser.crate == c.id, targeted: dropCrate == c.id, hint: "Your crate. Drag tracks here to add them; right-click to export or delete it.") { browser.show(.crate(c.id)) }
+                    item(c.name, "shippingbox", Int(c.count), selected: browser.crate == c.id, targeted: dropCrate == c.id, hint: "Your crate. Drag tracks here to add them; right-click to plan it as a set, export or delete it.") { browser.show(.crate(c.id)) }
                         .dropDestination(for: URL.self) { urls, _ in
                             let files = urls.filter(\.isFileURL)
                             model.add(files, toCrate: c.id)
                             return !files.isEmpty
                         } isTargeted: { dropCrate = $0 ? c.id : (dropCrate == c.id ? nil : dropCrate) }
                         .contextMenu {
+                            Button("Plan the Set") { model.setPlan.open(c.id) }
                             Button("Export as Playlist…") { if let t = try? model.library?.search(text: "", sort: .manual, descending: false, crateId: c.id, limit: .max) { model.exportPlaylist(t, name: c.name) } }
                             Divider()
                             Button("Delete Crate…", role: .destructive) {
@@ -165,6 +175,10 @@ struct LibraryView: View {
         .scrollIndicators(.never)
     }
 
+    /// The planner above the list needs room for a few rows below it.
+    private var bothFit: Bool { height >= 48 + SetPlanView.height + 1 + 150 + 30 }
+    private var showsPlan: Bool { model.setPlan.crate != nil && (bothFit || !model.setPlan.showsList) }
+
     private func tracks(_ n: some BinaryInteger) -> String { n == 1 ? "1 track" : "\(Int(n)) tracks" }
 
     private func item(_ title: String, _ icon: String, _ count: Int, selected: Bool, targeted: Bool = false, hint: String, action: @escaping () -> Void) -> some View {
@@ -220,6 +234,15 @@ struct LibraryView: View {
             .overlay(Capsule().strokeBorder(Color.white.opacity(isSearching ? 0.35 : 0.08)))
             matchButton
             Spacer()
+            if model.setPlan.crate != nil, !showsPlan {
+                Button { model.setPlan.showsList = false } label: { Label("Show the Plan", systemImage: "chart.xyaxis.line") }
+                    .buttonStyle(PanelButtonStyle())
+                    .hint("Back to the planner of “\(model.setPlan.name)”")
+            } else if let crate = browser.crate, model.setPlan.crate != crate {
+                Button { model.setPlan.open(crate) } label: { Label("Plan the Set", systemImage: "chart.xyaxis.line") }
+                    .buttonStyle(PanelButtonStyle())
+                    .hint("See this crate as a set on a timeline: how long it is, how energy and tempo run, and which changes clash")
+            }
             if case .set(let id) = browser.source, let log = model.log(forSet: id) {
                 Button { model.openReplay(log) } label: { Label("Replay and Fix", systemImage: "play.circle") }
                     .buttonStyle(PanelButtonStyle(tint: DeckInk.decks[0].accent))

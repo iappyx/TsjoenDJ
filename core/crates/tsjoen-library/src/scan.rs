@@ -150,6 +150,35 @@ impl Library {
         self.join_duplicates(&files)
     }
 
+    /// Looks again at the missing tracks under `folder`, such as a drive that was connected: those
+    /// whose file is there now are no longer missing. Returns how many came back.
+    pub fn found_under(&self, folder: &Path) -> Result<usize> {
+        let back: Vec<i64> = self
+            .under(folder, "missing = 1")?
+            .into_iter()
+            .filter(|(_, path)| Path::new(path).exists())
+            .map(|(id, _)| id)
+            .collect();
+        self.each(&back, "UPDATE tracks SET missing = ?2 WHERE id = ?1", &false)?;
+        Ok(back.len())
+    }
+
+    /// Marks the tracks under `folder` missing, for a drive that went away. Returns how many.
+    pub fn lost_under(&self, folder: &Path) -> Result<usize> {
+        let gone: Vec<i64> = self.under(folder, "missing = 0")?.into_iter().map(|(id, _)| id).collect();
+        self.each(&gone, "UPDATE tracks SET missing = ?2 WHERE id = ?1", &true)?;
+        Ok(gone.len())
+    }
+
+    /// Tracks whose file is inside `folder` and that match `filter`, with their paths.
+    fn under(&self, folder: &Path, filter: &str) -> Result<Vec<(i64, String)>> {
+        let prefix = format!("{}/", folder.to_string_lossy().trim_end_matches('/'));
+        let db = self.db();
+        let mut stmt =
+            db.prepare(&format!("SELECT id, path FROM tracks WHERE {filter} AND substr(path, 1, length(?1)) = ?1"))?;
+        Ok(stmt.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Points a track at another file, for a file that was moved or renamed. Everything the DJ
     /// knows about the track stays. A file with other contents is treated as changed. When the
     /// file is in the library as a track the DJ never used, that one goes.

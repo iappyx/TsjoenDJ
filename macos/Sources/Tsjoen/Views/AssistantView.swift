@@ -17,8 +17,12 @@ struct AssistantView: View {
     var body: some View {
         Card {
             VStack(spacing: 0) {
-                header
-                if assistant.suggestions.isEmpty { empty } else { list }
+                if let route = assistant.route {
+                    RoutePanel(model: model, route: route)
+                } else {
+                    header
+                    if assistant.suggestions.isEmpty { empty } else { list }
+                }
                 footer
             }
         }
@@ -160,7 +164,7 @@ struct MixControls: View {
     }
 }
 
-private struct SuggestionRow: View {
+struct SuggestionRow: View {
     let model: AppModel
     let next: NextTrack
     @State private var art: NSImage?

@@ -272,6 +272,7 @@ struct TrackTable: NSViewRepresentable {
             guard let table, let track = track(table.clickedRow) else { return }
             func add(_ title: String, to menu: NSMenu, _ body: @escaping () -> Void) { menu.addItem(ActionItem(title, body)) }
             for deck in model.decks { add("Load on Deck \(deck.ink.letter)", to: menu) { [model] in model.load(track, on: deck) } }
+            add("Find a Way There", to: menu) { [model] in model.assistant.planRoute(to: track) }
             menu.addItem(.separator())
             if !browser.crates.isEmpty {
                 let crates = NSMenu()

@@ -293,11 +293,14 @@ final class Browser {
         reload()
     }
 
-    func createCrate(_ name: String) {
+    /// Makes a crate and shows it; returns its id.
+    @discardableResult
+    func createCrate(_ name: String) -> Int64? {
         var made: Int64?
-        guard attempt("Making the crate", { made = try library?.createCrate(name: name) }), let id = made else { return }
+        guard attempt("Making the crate", { made = try library?.createCrate(name: name) }), let id = made else { return nil }
         reload()
         show(.crate(id))
+        return id
     }
 
     func deleteCrate(_ id: Int64) {

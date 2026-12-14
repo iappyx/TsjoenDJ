@@ -428,10 +428,14 @@ final class Mixer {
 /// Suggests the next track and, in Automix, plays it.
 @MainActor @Observable
 final class Assistant {
-    @ObservationIgnored private unowned let model: AppModel
+    @ObservationIgnored unowned let model: AppModel
     private(set) var suggestions: [NextTrack] = []
     /// The track the suggestions follow.
     private(set) var basis: Track?
+    /// A way to a track the DJ wants to reach; while there is one, Next Up and Automix follow it.
+    var route: Route?
+    /// A route is being looked for.
+    var isPlanning = false
     var direction = SetDirection.hold { didSet { if direction != oldValue { refresh() } } }
     var isAutomixing = false {
         didSet {
@@ -453,7 +457,7 @@ final class Assistant {
     /// What Automix put on a deck itself. It may have been played before.
     @ObservationIgnored private var queued: Int64?
     /// Tracks that could not be loaded; they are not tried again until the app is opened again.
-    @ObservationIgnored private var unreadable: Set<Int64> = []
+    @ObservationIgnored private(set) var unreadable: Set<Int64> = []
     /// What was played tonight, oldest first.
     @ObservationIgnored private var played: [Int64] = []
 
@@ -467,16 +471,21 @@ final class Assistant {
 
     init(model: AppModel) { self.model = model }
 
+    /// What the room hears: the leader, else anything that plays, else what is loaded.
+    var followed: Deck? {
+        model.decks.first { $0.isPlaying && $0.isLeader } ?? model.decks.first(where: \.isPlaying) ?? model.decks.first(where: \.isLoaded)
+    }
+
     /// Called every frame; looks at the decks a few times a second.
     func update(_ time: Double) {
         guard time - lastLook > 0.25 else { return }
         lastLook = time
-        // Follow what the room hears: the leader, else anything that plays, else what is loaded.
-        let deck = model.decks.first { $0.isPlaying && $0.isLeader } ?? model.decks.first(where: \.isPlaying) ?? model.decks.first(where: \.isLoaded)
+        let deck = followed
         let now = "\(deck?.track?.id ?? 0) \(deck?.track?.analyzed ?? false) \(model.playedTonight.count) \(model.decks.map { $0.track?.id ?? 0 })"
         if now != key {
             key = now
             basis = deck?.track
+            if let id = basis?.id { arrive(at: id) }
             refresh()
         }
         played += model.playedTonight.subtracting(played)
@@ -484,6 +493,12 @@ final class Assistant {
     }
 
     func refresh() {
+        if let route {
+            let loaded = Set(model.decks.compactMap { $0.track?.id })
+            let next = route.steps.filter { !loaded.contains($0.track.id) && !unreadable.contains($0.track.id) }
+            if next.map(\.track.id) != suggestions.map(\.track.id) { withAnimation(Motion.move) { suggestions = next } }
+            return
+        }
         guard let track = basis, track.analyzed, let library = model.library else {
             suggestions = []
             return

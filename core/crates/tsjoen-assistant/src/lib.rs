@@ -3,8 +3,10 @@
 //! Every judgement is a sum of plain musical criteria between 0 and 1, so each suggestion can
 //! explain itself.
 mod route;
+mod set;
 
-pub use route::plan;
+pub use route::{bridges, plan, steps_between};
+pub use set::{Fit, Link, link};
 use tsjoen_core::{Key, Mode};
 
 /// What the assistant knows about a track.
@@ -163,6 +165,13 @@ impl Parts {
         }
         out
     }
+}
+
+/// Score of playing `b` after `a` as a step on a route, with its reasons; `None` when they
+/// cannot be mixed.
+pub fn judge(a: &Mixable, b: &Mixable, weights: &Weights) -> Option<(f32, Vec<String>)> {
+    let p = Parts::new(a, b, Direction::Hold)?;
+    Some((p.score(weights), p.reasons(a, b)))
 }
 
 /// Score of playing `b` after `a`, 0 when they cannot be mixed.
