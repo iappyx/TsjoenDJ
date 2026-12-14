@@ -71,8 +71,8 @@ struct LibraryView: View {
             Button(d.button, role: .destructive) { d.delete() }
             Button("Cancel", role: .cancel) {}
         } message: { d in Text(d.detail) }
-        .sheet(item: $smartEditor) { e in SmartCrateEditor(browser: browser, crate: e.crate) { smartEditor = nil } }
-        .sheet(item: $browser.editing) { e in TrackNotesEditor(browser: browser, editing: e) }
+        .sheet(item: $smartEditor) { e in SmartCrateEditor(browser: browser, crate: e.crate) { smartEditor = nil }.systemHints() }
+        .sheet(item: $browser.editing) { e in TrackNotesEditor(browser: browser, editing: e).systemHints() }
     }
 
     private var sidebar: some View {
@@ -296,9 +296,13 @@ struct LibraryView: View {
 
     private var footer: some View {
         HStack(spacing: 14) {
-            keyHint("↩", "load on free deck", "Return loads the selected track on a free deck: an empty one, or else one that is stopped")
-            keyHint("⌘1", "deck A", "⌘1 loads the selected track on deck A")
-            keyHint("⌘2", "deck B", "⌘2 loads the selected track on deck B")
+            if let track = model.preview.track {
+                PreviewBar(preview: model.preview, track: track)
+            } else {
+                keyHint("↩", "load on free deck", "Return loads the selected track on a free deck: an empty one, or else one that is stopped")
+                keyHint("⌘1", "deck A", "⌘1 loads the selected track on deck A")
+                keyHint("⌘2", "deck B", "⌘2 loads the selected track on deck B")
+            }
             Spacer()
             Text(countText).monospacedDigit()
                 .hint(countText.hasPrefix("More") ? "The list stops here. Search or filter to find the rest." : nil)
@@ -366,4 +370,27 @@ struct LibraryView: View {
 
 extension Notification.Name {
     static let focusSearch = Notification.Name("tsjoen.focusSearch")
+}
+
+/// The track being previewed, how far it is, and a way to stop it.
+private struct PreviewBar: View {
+    let preview: Preview
+    let track: Track
+
+    var body: some View {
+        let length = max(track.duration, 1)
+        HStack(spacing: 8) {
+            Image(systemName: "headphones").foregroundStyle(Ink.text)
+            Text(track.title).foregroundStyle(Ink.text).lineLimit(1).frame(maxWidth: 200, alignment: .leading)
+            Slider(value: Binding(get: { preview.position / length }, set: { preview.seek(to: $0) }), in: 0...1)
+                .controlSize(.mini).frame(width: 130)
+                .accessibilityLabel("Where the preview is")
+                .hint("Drag to hear another part of the track")
+            Text("\(clockText(preview.position.wholeOrZero)) / \(clockText(track.duration.wholeOrZero))").monospacedDigit()
+            Button { preview.stop() } label: { Image(systemName: "stop.fill") }
+                .buttonStyle(.plain).foregroundStyle(Ink.text)
+                .hint("Stop the preview").accessibilityLabel("Stop the preview")
+        }
+        .hint(preview.hasOwnHeadphones ? nil : "Without headphones of their own, the preview plays on the main output, and stops when a deck plays.")
+    }
 }

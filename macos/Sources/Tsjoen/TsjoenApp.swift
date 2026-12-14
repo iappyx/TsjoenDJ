@@ -97,6 +97,7 @@ struct TsjoenCommands: Commands {
             Picker("Theme", selection: $theme) { ForEach(Theme.allCases) { Text($0.rawValue).tag($0) } }
             Toggle("Light Follows the Beat", isOn: $beatLight)
         }
+
     }
 }
 

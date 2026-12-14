@@ -49,6 +49,12 @@ final class Keys {
         guard event.window?.identifier?.rawValue.hasPrefix("main") == true else { return false }
         guard modifiers.isEmpty, !model.isPaletteOpen, !(event.window?.firstResponder is NSText) else { return false }
         if event.isARepeat { return held[code] != nil || released.contains(code) }
+        // Stack: ⇧1–⇧8 and F1–F4 belong to the stack in its layout.
+        if UserDefaults.standard.string(forKey: "layout") == Layout.stack.rawValue, model.replay == nil,
+            model.stack.key(code, down: true, shift: event.modifierFlags.contains(.shift))
+        {
+            return true
+        }
         released.remove(code)
         let hands = model.hands
         guard action(code, down: true, hands: hands) else { return false }

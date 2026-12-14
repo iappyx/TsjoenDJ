@@ -6,8 +6,8 @@ pub mod snapshot;
 
 pub use beatgrid::{Anchor, Beatgrid};
 pub use command::{
-    Command, DeckId, FX_SLOTS, FX_UNITS, FxSlot, LoadSample, LoadTrack, Mark, MicSettings, MixerState, Motion,
-    SampleMode, Stem, SyncMode,
+    Command, DeckId, FX_SLOTS, FX_UNITS, FxSlot, LAYERS, LoadLayer, LoadSample, LoadTrack, Mark, MicSettings,
+    MixerState, Motion, SampleMode, StackAction, Stem, SyncMode,
 };
 pub use key::{Key, Mode};
 pub use snapshot::{DeckSnapshot, Snapshot};

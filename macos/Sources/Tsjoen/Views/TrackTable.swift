@@ -61,7 +61,9 @@ struct TrackTable: NSViewRepresentable {
         _ = browser.selection
         // The deck markers in the rows take the decks' colours.
         let colours = DeckColors.shared.chosen.map { Int64($0.accent) }
-        context.coordinator.refresh(revision: revision, decoration: loaded + played.sorted() + colours)
+        // So does the stop button of the track being previewed.
+        let previewing = model.preview.track?.id ?? 0
+        context.coordinator.refresh(revision: revision, decoration: loaded + played.sorted() + colours + [previewing])
     }
 
     final class Table: NSTableView {
@@ -220,6 +222,8 @@ struct TrackTable: NSViewRepresentable {
                 let cell = reuse { TitleCell() }
                 let deck = model.decks.first { $0.track?.id == track.id }
                 cell.show(track, deck: deck?.ink, faded: faded)
+                cell.previewing = model.preview.track?.id == track.id
+                cell.onPreview = { [model] in model.preview.toggle(track) }
                 return cell
             case .key:
                 let cell = reuse { KeyCell() }
@@ -273,6 +277,7 @@ struct TrackTable: NSViewRepresentable {
             func add(_ title: String, to menu: NSMenu, _ body: @escaping () -> Void) { menu.addItem(ActionItem(title, body)) }
             for deck in model.decks { add("Load on Deck \(deck.ink.letter)", to: menu) { [model] in model.load(track, on: deck) } }
             add("Find a Way There", to: menu) { [model] in model.assistant.planRoute(to: track) }
+            add(model.preview.track?.id == track.id ? "Stop the Preview" : "Preview in Headphones", to: menu) { [model] in model.preview.toggle(track) }
             menu.addItem(.separator())
             if !browser.crates.isEmpty {
                 let crates = NSMenu()
@@ -424,6 +429,11 @@ private final class TitleCell: NSView {
     /// The colour the DJ gave the track.
     private let stripe = NSView()
     private var path = ""
+    /// Hear the track without loading it: shows over the cover while the pointer is on the row.
+    private let listen = NSButton()
+    var onPreview: (() -> Void)?
+    var previewing = false { didSet { showListen() } }
+    private var pointed = false { didSet { showListen() } }
 
     init() {
         super.init(frame: .zero)
@@ -440,12 +450,24 @@ private final class TitleCell: NSView {
         stripe.translatesAutoresizingMaskIntoConstraints = false
         stripe.wantsLayer = true
         stripe.layer?.cornerRadius = 1.5
-        [stripe, art, title, artist, badge].forEach(addSubview)
+        listen.translatesAutoresizingMaskIntoConstraints = false
+        listen.isBordered = false
+        listen.bezelStyle = .regularSquare
+        listen.wantsLayer = true
+        listen.layer?.cornerRadius = 6
+        listen.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        listen.contentTintColor = .white
+        listen.target = self
+        listen.action = #selector(listenPressed)
+        listen.isHidden = true
+        [stripe, art, title, artist, badge, listen].forEach(addSubview)
         NSLayoutConstraint.activate([
             art.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), art.centerYAnchor.constraint(equalTo: centerYAnchor),
             stripe.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1), stripe.centerYAnchor.constraint(equalTo: centerYAnchor),
             stripe.widthAnchor.constraint(equalToConstant: 3), stripe.heightAnchor.constraint(equalToConstant: 26),
             art.widthAnchor.constraint(equalToConstant: 32), art.heightAnchor.constraint(equalToConstant: 32),
+            listen.leadingAnchor.constraint(equalTo: art.leadingAnchor), listen.topAnchor.constraint(equalTo: art.topAnchor),
+            listen.widthAnchor.constraint(equalTo: art.widthAnchor), listen.heightAnchor.constraint(equalTo: art.heightAnchor),
             title.leadingAnchor.constraint(equalTo: art.trailingAnchor, constant: 10), title.topAnchor.constraint(equalTo: topAnchor, constant: 5),
             artist.leadingAnchor.constraint(equalTo: title.leadingAnchor), artist.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 0),
             badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4), badge.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -493,6 +515,31 @@ private final class TitleCell: NSView {
 
     private func show(_ image: NSImage?) {
         art.image = image
+    }
+
+    @objc private func listenPressed() { onPreview?() }
+
+    private func showListen() {
+        listen.isHidden = !(pointed || previewing)
+        let name = previewing ? "stop.fill" : "headphones"
+        listen.image = NSImage(systemSymbolName: name, accessibilityDescription: previewing ? "Stop the preview" : "Preview in headphones")?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        listen.toolTip = previewing ? "Stop the preview" : "Preview: hear this track in your headphones without loading it on a deck"
+        listen.setAccessibilityLabel(previewing ? "Stop the preview" : "Preview in headphones")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { pointed = true }
+    override func mouseExited(with event: NSEvent) { pointed = false }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        pointed = false
     }
 }
 

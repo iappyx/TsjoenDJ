@@ -221,8 +221,9 @@ struct SetTimeline: View {
                     .buttonStyle(.plain)
                     .position(x: (a + b) / 2, y: top(size) + lanesHeight(size) / 2)
                     .hint("\(t.name)\(t.bars > 0 ? ", \(bars(t.bars))" : ""): the change from one track to the next. Click to listen to it or change it.")
+                    .accessibilityLabel("Change: \(t.name)")
                     .popover(isPresented: Binding(get: { replay.selectedTransition == t.index }, set: { if !$0 { replay.selectedTransition = nil } })) {
-                        TransitionCard(replay: replay, story: story, transition: t, names: names)
+                        TransitionCard(replay: replay, story: story, transition: t, names: names).systemHints()
                     }
                 }
                 ForEach(story.issues.filter { !$0.question || replay.selectedIssue == $0.index }, id: \.index) { i in
@@ -239,6 +240,7 @@ struct SetTimeline: View {
                     .buttonStyle(.plain)
                     .position(x: x(i.start), y: 9)
                     .hint("\(i.text). Click to jump to just before it.")
+                    .accessibilityLabel(i.text)
                 }
             }
             .contentShape(.rect)

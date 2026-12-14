@@ -36,6 +36,10 @@ typedef struct {
     uint64_t xruns, recorded, samples;
     TsjDeck decks[TSJ_DECKS];
     double mic_level, talkover_db, beat;
+    // Stack.
+    double stack_beat, stack_origin, stack_bpm;
+    uint64_t stack_layers, stack_sounding;
+    double stack_peak;
 } TsjSnapshot;
 
 size_t tsj_snapshot_size(void);

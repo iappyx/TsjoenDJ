@@ -50,6 +50,8 @@ pub struct Track {
     pub auto_gain_db: f32,
     /// Source samples.
     pub hot_cues: [Option<f64>; HOT_CUES],
+    /// Beats of the loop each hot cue starts, if it starts one.
+    pub hot_loops: [Option<f64>; HOT_CUES],
     /// Where the deck parks after loading, source samples.
     pub start: f64,
 }
@@ -133,6 +135,7 @@ impl Track {
             grid: load.grid.clone().map(Box::new),
             auto_gain_db: load.auto_gain_db,
             hot_cues: load.hot_cues,
+            hot_loops: load.hot_loops,
             start: load.start,
         }
     }

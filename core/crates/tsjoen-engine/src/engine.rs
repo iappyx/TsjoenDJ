@@ -1,17 +1,19 @@
 //! The mixer graph and the two halves of the engine: `Engine` on the audio thread and
 //! `Control` everywhere else, connected by lock-free rings.
 use crate::{
-    Audio, Track,
+    Audio,
+    Track,
     deck::{Deck, Leader},
     mic::Mic,
     sampler::{Sample, Sampler},
+    stack::{Layer, Stack}, // Stack.
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use tsjoen_core::{Beatgrid, Command, DECKS, FX_SLOTS, FX_UNITS, FxSlot, LoadTrack, Snapshot, Stem};
+use tsjoen_core::{Beatgrid, Command, DECKS, FX_SLOTS, FX_UNITS, FxSlot, LoadTrack, Snapshot, StackAction, Stem};
 use tsjoen_dsp::{
     Frame,
     fx::{Beat, Kind, Settings, Slot},
@@ -30,12 +32,18 @@ const INPUT: usize = 8192;
 /// Master left, master right, headphones left, headphones right.
 pub type OutputFrame = [f32; 4];
 
+/// Stack: seconds the decks take to their new level when the crossfader starts or stops running
+/// through the stack, so the change is never a jump.
+const GLIDE_SECONDS: f32 = 1.5;
+
 /// True-peak ceiling of the master: -1 dBTP.
 const CEILING: f32 = 0.891_25;
 
 enum Rt {
     Load(u8, Option<Box<Track>>),
     Sample(u8, Option<Box<Sample>>),
+    /// Stack.
+    Layer(u8, Option<Box<Layer>>),
     Grid(u8, i64, Option<Box<Beatgrid>>, f32),
     Vocals(u8, i64, Audio),
     Stem(u8, i64, Stem, Audio),
@@ -57,6 +65,8 @@ enum Garbage {
     Track(#[allow(dead_code)] Box<Track>),
     Grid(#[allow(dead_code)] Box<Beatgrid>),
     Sample(#[allow(dead_code)] Box<Sample>),
+    /// Stack.
+    Layer(#[allow(dead_code)] Box<Layer>),
     Audio(#[allow(dead_code)] Audio),
 }
 
@@ -113,6 +123,11 @@ impl Control {
         self.push_at(at, Rt::Stem(deck, track_id, stem, audio))
     }
 
+    /// Stack: puts a prepared loop on a layer, or lets the one there fade out.
+    pub fn load_layer(&mut self, slot: u8, layer: Option<Layer>) -> Result<u64, SendError> {
+        self.push(Rt::Layer(slot, layer.map(Box::new)))
+    }
+
     /// Puts a prepared sound on a sampler pad, or empties it.
     pub fn load_sample(&mut self, slot: u8, sample: Option<Sample>) -> Result<u64, SendError> {
         self.push(Rt::Sample(slot, sample.map(Box::new)))
@@ -158,8 +173,11 @@ impl Control {
             }
             Command::Eject { deck } => Rt::Load(deck, None),
             Command::SetSample { slot, sample: None } => Rt::Sample(slot, None),
+            // Stack.
+            Command::Stack { action: StackAction::Layer { slot, layer: None } } => Rt::Layer(slot, None),
             Command::Load { .. }
             | Command::SetSample { .. }
+            | Command::Stack { action: StackAction::Layer { .. } | StackAction::Mic { .. } | StackAction::Bounce { .. } } // Stack.
             | Command::SetVocals { .. }
             | Command::SetStem { .. }
             | Command::Output { .. }
@@ -210,6 +228,17 @@ pub struct Engine {
     headphones: Smooth,
     split_cue: bool,
     sampler: Sampler,
+    /// Stack.
+    stack: Stack,
+    /// Where the crossfader is, 0 (A) to 1 (B).
+    crossfade: f32,
+    /// Stack: the crossfader runs from A through the stack to B.
+    three_way: bool,
+    /// Stack: after the crossfader changed between running through the stack and not, the decks
+    /// glide from these sides to the new ones; `glide` runs from 1 down to 0, by `glide_step` a frame.
+    glide_from: [f32; 2],
+    glide: f32,
+    glide_step: f32,
     mic: Mic,
     /// Microphone frames waiting for their quantum: a ring with read and write positions.
     input: Box<[Frame]>,
@@ -255,6 +284,12 @@ impl Engine {
             headphones: Smooth::new(0.8, 0.01, sr),
             split_cue: false,
             sampler: Sampler::new(sr),
+            stack: Stack::new(sr),
+            crossfade: 0.5,
+            three_way: false,
+            glide_from: [1.0; 2],
+            glide: 0.0,
+            glide_step: 1.0 / (GLIDE_SECONDS * sr),
             mic: Mic::new(sr),
             input: vec![[0.0; 2]; INPUT].into_boxed_slice(),
             input_read: 0,
@@ -291,6 +326,12 @@ impl Engine {
         self.split_cue
     }
 
+    /// Stack: seconds between a sound reaching the microphone and the output frame its input
+    /// frame is mixed into, so loops caught from the microphone land on the beat. Real-time safe.
+    pub fn set_input_delay(&mut self, seconds: f64) {
+        self.stack.set_mic_delay(seconds * f64::from(self.sample_rate));
+    }
+
     /// Like `process`, with the microphone frames that arrived for these frames. Real-time safe.
     pub fn process_with_input(&mut self, out: &mut [OutputFrame], input: &[Frame]) {
         for f in input {
@@ -322,7 +363,16 @@ impl Engine {
     }
 
     fn leader_for(&self, deck: usize) -> Option<Leader> {
-        self.leader.filter(|l| *l != deck).and_then(|l| self.decks[l].as_leader())
+        match self.leader {
+            Some(l) => Some(l).filter(|l| *l != deck).and_then(|l| self.decks[l].as_leader()),
+            // Stack: with no deck leading, a deck follows the stack.
+            None => self.stack.leads().then(|| self.stack_leader()),
+        }
+    }
+
+    /// Stack: the stack's clock as a tempo reference.
+    fn stack_leader(&self) -> Leader {
+        Leader { bpm: f64::from(self.sample_rate) * 60.0 / self.beat_frames, beat: self.stack.beat(), period: 1.0 }
     }
 
     /// Keeps the current leader while it plays, also while a hand or a motion holds it (the
@@ -330,9 +380,15 @@ impl Engine {
     fn pick_leader(&mut self) {
         let can = |d: &Deck| d.as_leader().is_some();
         if self.leader.is_none_or(|l| !self.decks[l].keeps_lead()) {
-            self.leader = (0..DECKS)
-                .filter(|i| can(&self.decks[*i]))
-                .min_by_key(|i| self.decks[*i].sync != tsjoen_core::SyncMode::Off);
+            // Stack: while it is heard and no deck leads, it keeps the tempo; a deck that starts
+            // then follows it instead of taking over.
+            self.leader = if self.stack.leads() {
+                None
+            } else {
+                (0..DECKS)
+                    .filter(|i| can(&self.decks[*i]))
+                    .min_by_key(|i| self.decks[*i].sync != tsjoen_core::SyncMode::Off)
+            };
         }
     }
 
@@ -374,6 +430,12 @@ impl Engine {
                     self.discard(Garbage::Audio(old));
                 }
             }
+            // Stack.
+            Rt::Layer(slot, layer) => {
+                if let Some(old) = self.stack.load(slot, layer) {
+                    self.discard(Garbage::Layer(old));
+                }
+            }
             Rt::Sample(slot, sample) => {
                 if let Some(old) = self.sampler.load(slot, sample) {
                     self.discard(Garbage::Sample(old));
@@ -388,12 +450,7 @@ impl Engine {
         use Command as C;
         match command {
             C::Quantize { on } => self.quantize = *on,
-            C::Crossfader { position } if !position.is_nan() => {
-                // Both sides are at full level in the middle, and silent at the far end.
-                let x = position.clamp(0.0, 1.0);
-                self.crossfader[0].set((2.0 * (1.0 - x)).min(1.0));
-                self.crossfader[1].set((2.0 * x).min(1.0));
-            }
+            C::Crossfader { position } if !position.is_nan() => self.set_crossfader(*position),
             C::Master { level } => self.master.set(level.clamp(0.0, 2.0)),
             C::CueMix { amount } => self.cue_mix.set(amount.clamp(0.0, 1.0)),
             C::HeadphoneLevel { level } => self.headphones.set(level.clamp(0.0, 1.5)),
@@ -402,6 +459,7 @@ impl Engine {
             C::Sample { slot, pressed } => self.sampler.trigger(*slot, *pressed),
             C::StopSamples => self.sampler.stop_all(),
             C::SamplerLevel { level } => self.sampler.set_level(*level),
+            C::Stack { action } => self.stack_action(action), // Stack.
             C::Fx { unit, slot, settings } => self.set_fx(*unit, *slot, settings),
             C::Mic { settings } => self.mic.set(*settings),
             C::FxAssign { unit, decks } => {
@@ -410,6 +468,61 @@ impl Engine {
                 }
             }
             _ => self.deck_command(command),
+        }
+    }
+
+    /// Sides of the crossfader at `position`, 0 (A) to 1 (B). Both sides are at full level in the
+    /// middle and silent at the far end. Stack: running through the stack, the stack plays alone
+    /// within 0.05 of the middle, so a hand that does not land exactly there hears no deck; from
+    /// there to a quarter a deck comes in with the stack, and from a quarter on the stack fades.
+    /// The usual crossfader leaves the stack where it last put it: loops still finishing their bar
+    /// do not come back in.
+    fn set_crossfader(&mut self, position: f32) {
+        let x = position.clamp(0.0, 1.0);
+        self.crossfade = x;
+        let ramp = |v: f32| (v / 0.25).clamp(0.0, 1.0);
+        let deck = |v: f32| ((v - 0.05) / 0.2).clamp(0.0, 1.0);
+        if self.three_way {
+            self.crossfader[0].set(deck(0.5 - x));
+            self.crossfader[1].set(deck(x - 0.5));
+            self.stack.set_mash(ramp(x.min(1.0 - x)));
+        } else {
+            self.crossfader[0].set((2.0 * (1.0 - x)).min(1.0));
+            self.crossfader[1].set((2.0 * x).min(1.0));
+        }
+    }
+
+    /// Stack: how loud a side of the crossfader is right now, gliding included, 0 to 1.
+    fn side(&self, side: usize) -> f32 {
+        let now = self.crossfader[side].value();
+        now * (1.0 - self.glide) + self.glide_from[side] * self.glide
+    }
+
+    /// Stack.
+    fn stack_action(&mut self, action: &StackAction) {
+        use StackAction as A;
+        match *action {
+            A::Level { level } => self.stack.set_level(level),
+            A::LayerLevel { slot, level } => self.stack.set_layer_level(slot, level),
+            A::Chop { slot, on } => self.stack.set_chopped(slot, on),
+            A::Pad { slot, slice } => self.stack.pad(slot, slice),
+            A::Drop { keep, into } => self.stack.drop_to(keep, into.filter(|d| usize::from(*d) < DECKS)),
+            A::StartDeck { deck } if usize::from(deck) < DECKS => self.stack.start_deck(deck),
+            A::LayerOn { slot, on } => self.stack.switch(slot, on),
+            A::Span { slot, span } => self.stack.set_span(slot, span),
+            A::Reverse { slot, on } => self.stack.set_reverse(slot, on),
+            A::Pattern { slot, steps } => self.stack.set_pattern(slot, steps),
+            A::Key { slot, semitones } => self.stack.set_key(slot, semitones),
+            A::Filter { slot, amount } => self.stack.set_filter(slot, amount),
+            A::Effect { slot, kind } => self.stack.set_effect(slot, kind),
+            A::ThreeWay { on } if on != self.three_way => {
+                self.glide_from = [0, 1].map(|s| self.side(s));
+                self.glide = 1.0;
+                self.three_way = on;
+                self.set_crossfader(self.crossfade);
+            }
+            A::CancelStart => self.stack.cancel_start(),
+            A::StartDeck { .. } | A::ThreeWay { .. } | A::Layer { .. } | A::Mic { .. } | A::Bounce { .. } => {}
         }
     }
 
@@ -435,7 +548,7 @@ impl Engine {
             C::Seek { sample, .. } => d.seek(sample, quantize, sinc),
             C::BeatJump { beats, .. } => d.beat_jump(beats, sinc),
             C::HotCue { index, .. } => d.hot_cue(index, quantize, leader, sinc),
-            C::SetHotCue { index, sample, .. } => d.set_hot_cue(index, sample),
+            C::SetHotCue { index, sample, loop_beats, .. } => d.set_hot_cue(index, sample, loop_beats),
             C::Loop { beats, .. } => d.set_loop(beats, quantize, sinc),
             C::LoopScale { factor, .. } => d.scale_loop(factor, sinc),
             C::LoopRoll { beats, .. } => d.roll(beats, quantize, sinc),
@@ -468,6 +581,7 @@ impl Engine {
         match body {
             Rt::Load(_, Some(t)) => self.discard(Garbage::Track(t)),
             Rt::Sample(_, Some(s)) => self.discard(Garbage::Sample(s)),
+            Rt::Layer(_, Some(l)) => self.discard(Garbage::Layer(l)), // Stack.
             Rt::Grid(_, _, Some(g), _) => self.discard(Garbage::Grid(g)),
             Rt::Vocals(_, _, a) | Rt::Stem(_, _, _, a) => self.discard(Garbage::Audio(a)),
             _ => {}
@@ -523,8 +637,26 @@ impl Engine {
                 self.input_read += 1;
             }
         }
+        // Stack. Inside a loop shorter than a beat the leading deck's beat jumps back all the
+        // time; the stack runs on meanwhile instead of stuttering along.
+        self.stack.follow(leader.filter(|l| l.period >= 1.0).map(|_| self.beat));
+        if let Some(d) = self.stack.render(&mut main, &mic, self.beat_frames, &self.sinc) {
+            // A deck the stack starts falls in with it, also when the stack goes silent then, and
+            // keeps its tempo once it leads.
+            let leader =
+                if self.leader.is_some() { self.leader_for(usize::from(d)) } else { Some(self.stack_leader()) };
+            if let Some(deck) = self.decks.get_mut(usize::from(d)) {
+                deck.play(true, leader, &self.sinc);
+                deck.update_rate(leader);
+            }
+        }
+        while let Some(old) = self.stack.take_done() {
+            self.discard(Garbage::Layer(old));
+        }
         for f in 0..QUANTUM {
-            let sides = [self.crossfader[0].tick(), self.crossfader[1].tick()];
+            let sides = [self.crossfader[0].tick(), self.crossfader[1].tick()].map(|v| v * (1.0 - self.glide));
+            let sides = [sides[0] + self.glide_from[0] * self.glide, sides[1] + self.glide_from[1] * self.glide];
+            self.glide = (self.glide - self.glide_step).max(0.0);
             let beat = Beat { position: self.beat + f as f64 / self.beat_frames, frames: self.beat_frames };
             let mut units = [[0.0f32; 2]; FX_UNITS];
             for d in 0..DECKS {
@@ -584,6 +716,13 @@ impl Engine {
             mic_level: f64::from(self.mic.level()),
             beat: self.beat - (QUANTUM - self.block_at) as f64 / self.beat_frames,
             talkover_db: f64::from(self.mic.ducking_db()),
+            // Stack.
+            stack_beat: self.stack.beat() - (QUANTUM - self.block_at) as f64 / self.beat_frames,
+            stack_origin: self.stack.origin(),
+            stack_bpm: f64::from(self.sample_rate) * 60.0 / self.beat_frames,
+            stack_layers: self.stack.layers(),
+            stack_sounding: self.stack.sounding(),
+            stack_peak: f64::from(self.stack.peak()),
             ..Snapshot::default()
         };
         for (i, d) in self.decks.iter().enumerate() {

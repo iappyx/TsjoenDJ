@@ -64,6 +64,10 @@ pub struct LoadTrack {
     pub auto_gain_db: f32,
     /// Hot cues in source samples.
     pub hot_cues: [Option<f64>; HOT_CUES],
+    /// Beats of the loop each hot cue starts; `None` for one that only jumps. Set logs from
+    /// before loops on hot cues have none.
+    #[serde(default)]
+    pub hot_loops: [Option<f64>; HOT_CUES],
     /// Where the deck parks after loading, in source samples.
     pub start: f64,
 }
@@ -205,11 +209,14 @@ pub enum Command {
         deck: DeckId,
         index: u8,
     },
-    /// Stores or clears a hot cue, in source samples.
+    /// Stores or clears a hot cue, in source samples. With `loop_beats` the hot cue starts a loop
+    /// of that many beats from where it is.
     SetHotCue {
         deck: DeckId,
         index: u8,
         sample: Option<f64>,
+        #[serde(default)]
+        loop_beats: Option<f64>,
     },
     /// Starts a loop of `beats` at the playhead, or stops looping with `None`.
     Loop {
@@ -410,6 +417,70 @@ pub enum Command {
         drums: f32,
         bass: f32,
     },
+    /// Stack: loops caught from the decks and the microphone, layered on a clock of their own.
+    Stack {
+        action: StackAction,
+    },
+}
+
+/// Stack: layers that can be filled.
+pub const LAYERS: usize = 8;
+
+/// Stack: a loop for a layer, cut from one part of a track. Beats are counted on the stack's own
+/// clock (`Snapshot::stack_beat`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadLayer {
+    /// Decoded working file with exactly `beats` beats of music.
+    pub pcm: PathBuf,
+    pub beats: f64,
+    /// Stack beat at which the loop's first frame plays.
+    pub anchor: f64,
+    /// Stack beat from which it is heard: until then the deck still plays what was caught.
+    pub from: f64,
+}
+
+/// Stack: what can be done with it. Layers are numbered 0 to `LAYERS` - 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StackAction {
+    /// Puts a loop on a layer, or takes it away with `None`.
+    Layer { slot: u8, layer: Option<Box<LoadLayer>> },
+    /// Catches `beats` beats of the microphone on a layer, from stack beat `anchor`, at the tempo
+    /// of the stack then. It is heard once it is caught.
+    Mic { slot: u8, beats: f64, anchor: f64 },
+    /// Level of the whole stack, linear, 0.0 to 1.5.
+    Level { level: f32 },
+    /// Level of one layer, linear, 0.0 to 1.5; 0.0 mutes it.
+    LayerLevel { slot: u8, level: f32 },
+    /// A chopped layer is silent, except for the slice a pad plays.
+    Chop { slot: u8, on: bool },
+    /// Plays slice `slice` (0 to 15) of a chopped layer from the next sixteenth note on, until
+    /// `None`.
+    Pad { slot: u8, slice: Option<u8> },
+    /// Mutes every layer but `keep`. `None` brings them all back on the next bar of the stack;
+    /// with `into`, that deck starts on that bar instead and the stack goes silent.
+    Drop { keep: Option<u8>, into: Option<DeckId> },
+    /// Starts a deck on the next bar of the stack, in time with it.
+    StartDeck { deck: DeckId },
+    /// Switches a layer on or off on the next bar.
+    LayerOn { slot: u8, on: bool },
+    /// Repeats only the first `span` of a layer's loop: 1, ½, ¼ or ⅛.
+    Span { slot: u8, span: f64 },
+    /// Plays a layer backwards.
+    Reverse { slot: u8, on: bool },
+    /// The slice of 16 each of 16 steps plays, -1 for a silent step; `None` plays the loop as it is.
+    Pattern { slot: u8, steps: Option<[i8; 16]> },
+    /// Shifts a layer's key by `semitones`, -12 to 12, at the same tempo.
+    Key { slot: u8, semitones: f32 },
+    /// A layer's filter: -1.0 low-pass, 0.0 off, 1.0 high-pass.
+    Filter { slot: u8, amount: f32 },
+    /// An effect on a layer: 0 echo, 1 roll; `None` off.
+    Effect { slot: u8, kind: Option<u8> },
+    /// Catches `beats` beats of what the other layers play on a layer, from stack beat `anchor`.
+    Bounce { slot: u8, beats: f64, anchor: f64 },
+    /// The crossfader runs from deck A through the stack to deck B instead of from A to B.
+    ThreeWay { on: bool },
+    /// Forgets a deck that `StartDeck` would start, if it has not started yet.
+    CancelStart,
 }
 
 /// Mixer and transport settings of one deck. Positions live in the snapshot instead.
@@ -668,9 +739,12 @@ impl DeckState {
                     t.auto_gain_db = *auto_gain_db;
                 }
             }
-            C::SetHotCue { index, sample, .. } => {
-                if let Some(slot) = self.track.as_mut().and_then(|t| t.hot_cues.get_mut(*index as usize)) {
-                    *slot = *sample;
+            C::SetHotCue { index, sample, loop_beats, .. } => {
+                if let Some(t) = self.track.as_mut()
+                    && let (Some(slot), Some(beats)) =
+                        (t.hot_cues.get_mut(*index as usize), t.hot_loops.get_mut(*index as usize))
+                {
+                    (*slot, *beats) = (*sample, loop_beats.filter(|_| sample.is_some()));
                 }
             }
             C::Tempo { ratio, .. } => self.tempo = *ratio,

@@ -37,6 +37,8 @@ struct DeckView: View {
                 .opacity(isTargeted ? 1 : deck.isEnding ? 0.8 : 0)
                 .animation(deck.isEnding ? .easeInOut(duration: 0.7).repeatForever() : Motion.press, value: deck.isEnding)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Deck \(deck.ink.letter)")
         .dropDestination(for: URL.self) { urls, _ in
             model.add(Array(urls.filter(\.isFileURL).prefix(1)), loadOn: deck)
             return !urls.isEmpty
@@ -149,29 +151,31 @@ struct StemButtons: View {
     let keys: DeckKeys
     var compact = false
     @State private var offering = false
+    @State private var leveling = false
 
     var body: some View {
         if deck.isLoaded {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    button("Voice", "music.mic", on: deck.voice, ready: ready, off: voiceHint, hint: deck.voice ? "Voice on. Click to mute the singing and keep the music\(keys.voice)." : "Voice off. Click to bring the singing back\(keys.voice).") { deck.toggleVoice() }
-                    button("Music", "pianokeys", on: deck.music, ready: ready, off: voiceHint, hint: deck.music ? "Music on. Click to mute everything but the separated parts." : "Music off. Click to bring the music back.") { deck.toggleMusic() }
+                    button("Voice", "music.mic", on: deck.voice, level: deck.voiceLevel, ready: ready, off: voiceHint, hint: deck.voice ? "Voice on. Click to mute the singing and keep the music\(keys.voice)." : "Voice off. Click to bring the singing back\(keys.voice).") { deck.toggleVoice() }
+                    button("Music", "pianokeys", on: deck.music, level: deck.musicLevel, ready: ready, off: voiceHint, hint: deck.music ? "Music on. Click to mute everything but the separated parts." : "Music off. Click to bring the music back.") { deck.toggleMusic() }
                 }
                 .disabled(!ready)
                 .opacity(ready ? 1 : 0.4)
                 .overlay { if deck.isSeparating, !deck.hasVoice { ProgressView().controlSize(.mini) } }
                 .hint(ready ? nil : voiceHint)
                 HStack(spacing: 4) {
-                    button("Drums", "metronome", on: deck.drums, ready: rhythm, off: rhythmHint, hint: deck.drums ? "Drums on. Click to mute the drums." : "Drums off. Click to bring the drums back.") { press { deck.toggleDrums() } }
-                    button("Bass", "guitars", on: deck.bass, ready: rhythm, off: rhythmHint, hint: deck.bass ? "Bass on. Click to mute the bass." : "Bass off. Click to bring the bass back.") { press { deck.toggleBass() } }
+                    button("Drums", "metronome", on: deck.drums, level: deck.drumsLevel, ready: rhythm, off: rhythmHint, hint: deck.drums ? "Drums on. Click to mute the drums." : "Drums off. Click to bring the drums back.") { press { deck.toggleDrums() } }
+                    button("Bass", "guitars", on: deck.bass, level: deck.bassLevel, ready: rhythm, off: rhythmHint, hint: deck.bass ? "Bass on. Click to mute the bass." : "Bass off. Click to bring the bass back.") { press { deck.toggleBass() } }
                 }
                 .disabled(drumsBass.isReady && !rhythm)
                 .opacity(rhythm ? 1 : 0.4)
                 .overlay { if splitting { ProgressView().controlSize(.mini) } }
                 .hint(rhythm ? nil : rhythmHint)
-                .popover(isPresented: $offering, arrowEdge: .bottom) { DrumsBassOffer(model: drumsBass).padding(16).frame(width: 340) }
+                .popover(isPresented: $offering, arrowEdge: .bottom) { DrumsBassOffer(model: drumsBass).padding(16).frame(width: 340).systemHints() }
                 // Once the model is in, the note has done its job and the buttons work.
                 .onChange(of: drumsBass.isReady) { _, ready in if ready { offering = false } }
+                levelsButton
             }
             .animation(Motion.move, value: ready)
             .animation(Motion.move, value: rhythm)
@@ -204,10 +208,78 @@ struct StemButtons: View {
         if rhythm || drumsBass.isReady { action() } else { offering = true }
     }
 
-    /// `off` says why a button that is not ready does nothing, or what a press offers.
-    private func button(_ name: String, _ icon: String, on: Bool, ready: Bool, off: String, hint: String, _ action: @escaping () -> Void) -> some View {
-        LitButton("\(name), deck \(deck.ink.letter)", icon: icon, text: compact ? nil : name.uppercased(), on: on, tint: deck.ink.accent, height: 22, hint: ready ? hint : off, press: action)
+    /// `off` says why a button that is not ready does nothing, or what a press offers. A part that
+    /// is turned down shows how far, in a thin bar under its button.
+    private func button(_ name: String, _ icon: String, on: Bool, level: Float, ready: Bool, off: String, hint: String, _ action: @escaping () -> Void) -> some View {
+        let down = on && level < 0.995
+        let said = down ? hint.replacingOccurrences(of: " on.", with: " at \(Int((level * 100).rounded())) %.") : hint
+        return LitButton("\(name), deck \(deck.ink.letter)", icon: icon, text: compact ? nil : name.uppercased(), on: on, tint: deck.ink.accent, height: 22, hint: ready ? said : off, press: action)
             .frame(width: compact ? 30 : 74)
+            .overlay(alignment: .bottomLeading) {
+                if down {
+                    GeometryReader { g in
+                        Capsule().fill(Color.black.opacity(0.55)).frame(width: max(g.size.width - 8, 0) * CGFloat(level), height: 2)
+                            .offset(x: 4, y: g.size.height - 4)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .accessibilityValue(on ? "\(Int((level * 100).rounded())) percent" : "off")
+    }
+
+    /// How loud each part is, part of the way, on sliders of their own.
+    private var levelsButton: some View {
+        let changed = [deck.voiceLevel, deck.musicLevel, deck.drumsLevel, deck.bassLevel].contains { $0 < 0.995 }
+        return Button { leveling = true } label: {
+            Image(systemName: "slider.vertical.3").font(.system(size: 11, weight: .semibold))
+                .frame(width: 22, height: 22)
+                .foregroundStyle(changed ? deck.ink.accent : Ink.dim)
+                .background(Ink.well, in: .rect(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!ready && !rhythm)
+        .opacity(ready || rhythm ? 1 : 0.4)
+        .hint("How loud the voice, music, drums and bass of deck \(deck.ink.letter) are: turn a part down part of the way")
+        .accessibilityLabel("Part levels, deck \(deck.ink.letter)")
+        .popover(isPresented: $leveling, arrowEdge: .bottom) { PartLevels(deck: deck, voice: ready, rhythm: rhythm).systemHints() }
+    }
+}
+
+/// Four sliders: how loud the voice, music, drums and bass of a deck are while they are on.
+struct PartLevels: View {
+    @Bindable var deck: Deck
+    let voice: Bool
+    let rhythm: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Parts of deck \(deck.ink.letter)").font(Type.bodyStrong)
+                Spacer()
+                Button("All to 100 %") { withAnimation(Motion.move) { (deck.voiceLevel, deck.musicLevel, deck.drumsLevel, deck.bassLevel) = (1, 1, 1, 1) } }
+                    .buttonStyle(.plain).font(Type.body).foregroundStyle(Ink.dim)
+                    .help("Every part as loud as in the track itself")
+            }
+            row("Voice", $deck.voiceLevel, ready: voice)
+            row("Music", $deck.musicLevel, ready: voice)
+            row("Drums", $deck.drumsLevel, ready: rhythm)
+            row("Bass", $deck.bassLevel, ready: rhythm)
+            Text("The buttons still switch a part off and on; these set how loud it is while on.")
+                .font(.system(size: 11)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 280)
+    }
+
+    private func row(_ name: String, _ level: Binding<Float>, ready: Bool) -> some View {
+        HStack(spacing: 10) {
+            Text(name).font(Type.body).frame(width: 46, alignment: .leading)
+            Fader("\(name) level, deck \(deck.ink.letter)", value: level, neutral: 1, tint: deck.ink.accent, vertical: false, hint: "How loud the \(name.lowercased()) is while it is on. Double-click for 100 %.") { "\(Int(($0 * 100).rounded())) percent" }
+                .frame(height: 26)
+            Text("\(Int((level.wrappedValue * 100).rounded())) %").font(Type.number).frame(width: 44, alignment: .trailing)
+        }
+        .disabled(!ready)
+        .opacity(ready ? 1 : 0.4)
     }
 }
 
@@ -412,10 +484,28 @@ struct Pads: View {
     static func cueHint(_ slot: Int, model: AppModel, deck: Deck) -> String {
         let key = model.keys(of: deck).cue(slot)
         guard deck.hotCues.indices.contains(slot), deck.hotCues[slot] != nil else {
+            if deck.isLooping, let beats = deck.loopBeats, deck.scene.beats != nil {
+                return "Save the \(beatsText(beats))-beat loop that is running as hot cue \(slot + 1)\(key): it jumps there and loops again."
+            }
             let snap = model.quantize && deck.scene.beats != nil ? " on the nearest beat" : ""
-            return "Set hot cue \(slot + 1) here\(snap)\(key): a saved spot to jump back to."
+            return "Set hot cue \(slot + 1) here\(snap)\(key): a saved spot to jump back to. While a loop runs, the loop is saved."
+        }
+        if let beats = deck.hotLoops[slot] {
+            return "Jump to hot cue \(slot + 1) and loop \(beatsText(beats)) \(beats <= 1 ? "beat" : "beats") from there\(key). Right-click to delete it."
         }
         return "Jump to hot cue \(slot + 1) and play\(key). Right-click to delete it."
+    }
+
+    /// Beats as on the loop pads: ¼, ½, 1, 2 and so on.
+    static func beatsText(_ beats: Double) -> String {
+        loops.first { abs($0.1 - beats) < 0.001 }?.0 ?? beats.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    /// What a hot cue pad says under its number: the loop it starts, or where it is.
+    static func cueSubtitle(_ slot: Int, deck: Deck) -> String? {
+        guard deck.hotCues.indices.contains(slot), let cue = deck.hotCues[slot] else { return nil }
+        if let beats = deck.hotLoops[slot] { return "loop \(beatsText(beats))" }
+        return clockText((cue / max(deck.sampleRate, 1)).wholeOrZero)
     }
 
     /// The help of a loop pad of `beats` beats.
@@ -428,7 +518,7 @@ struct Pads: View {
     static func jumpHint(_ beats: Double) -> String {
         let n = Int(abs(beats))
         let bars = n >= 4 ? " (\(n / 4) \(n == 4 ? "bar" : "bars"))" : ""
-        return "Jump \(n) \(n == 1 ? "beat" : "beats")\(bars) \(beats < 0 ? "back" : "forward")."
+        return "Jump \(n) \(n == 1 ? "beat" : "beats")\(bars) \(beats < 0 ? "back" : "forward"). A running loop moves along."
     }
 
     var body: some View {
@@ -477,8 +567,12 @@ struct Pads: View {
                                 + "when you let go it carries on where it would have been.")
                         .accessibilityAddTraits(deck.slip ? .isSelected : [])
                 }
-                // A running loop can be left from every pad mode.
+                // A running loop can be moved and left from every pad mode.
                 if deck.isLooping {
+                    if let beats = deck.loopBeats, deck.scene.beats != nil {
+                        moveLoop(-beats)
+                        moveLoop(beats)
+                    }
                     Button("Exit loop") { deck.toggleLoop() }
                         .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(deck.ink.accent)
                         .padding(.leading, 8)
@@ -495,13 +589,27 @@ struct Pads: View {
         .opacity(deck.isLoaded ? 1 : 0.4)
     }
 
+    /// Moves the running loop by its own length: back when `beats` is negative.
+    private func moveLoop(_ beats: Double) -> some View {
+        let back = beats < 0
+        let n = Self.beatsText(abs(beats))
+        return Button { deck.jump(beats) } label: {
+            Text(back ? "‹ Move" : "Move ›").font(.system(size: 11, weight: .semibold)).foregroundStyle(deck.ink.accent)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, back ? 8 : 4)
+        .fixedSize()
+        .hint("Move the loop \(n) \(abs(beats) <= 1 ? "beat" : "beats") \(back ? "back" : "forward"): the stretch \(back ? "before" : "after") it loops instead. The jump pads move it by 1 to 32 beats.")
+        .accessibilityLabel(back ? "Move the loop back" : "Move the loop forward")
+    }
+
     @ViewBuilder private func pad(_ i: Int) -> some View {
         switch deck.padMode {
         case .cues:
             let cue = deck.hotCues[i]
             Pad(
                 cue == nil ? "Set hot cue \(i + 1)" : "Hot cue \(i + 1)", title: "\(i + 1)",
-                subtitle: cue.map { clockText(($0 / max(deck.sampleRate, 1)).wholeOrZero) }, filled: cue != nil, tint: CueInk.colors[i],
+                subtitle: Self.cueSubtitle(i, deck: deck), filled: cue != nil, tint: CueInk.colors[i],
                 hint: Self.cueHint(i, model: model, deck: deck), press: { deck.hotCue(i, quantize: model.quantize, library: model.library) })
             .contextMenu { if cue != nil { Button("Delete Cue \(i + 1)", role: .destructive) { deck.setHotCue(i, nil, library: model.library) } } }
         case .loops:

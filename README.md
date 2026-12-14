@@ -29,12 +29,15 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
 - Beats, key, energy and sections of every track, found on your Mac, with a live countdown to the next drop or break.
   Point at the coloured strip under a waveform to see which part is which; ⌥-click a part to jump to it
 - Beatgrids that follow tracks recorded from vinyl, and an editor for when one is wrong; right-click a track or the tempo on a deck and choose Analyse Again to start over
-- **Take a track apart while it plays**: switch its voice, music, drums or bass off and on. The voice is split with
-  what macOS has built in; drums and bass need a free model that the app offers to download once (146 MB). A track
-  is split in the background in a few seconds, and the buttons work as soon as the part under the playhead is done
+- **Take a track apart while it plays**: switch its voice, music, drums or bass off and on, or turn one down part of
+  the way with the levels button next to them. The voice is split with what macOS has built in; drums and bass need a
+  free model that the app offers to download once (146 MB). A track is split in the background in a few seconds, and
+  the buttons work as soon as the part under the playhead is done
 
 **Mixing**
 - Beat sync, keylock, key shift, loops, loop rolls, eight hot cues, beat jump, slip, reverse, brake and scratching
+- **Saved loops**: press an empty hot cue while a loop plays, and that pad starts the loop again later, also
+  another night. ‹ Move and Move › shift a running loop by its own length
 - **Slicer**: eight pads for the eight beats of the two bars that are playing. Hold one to repeat it; let go and the
   song carries on where it would have been
 - Three-band EQ that can cut a band completely, automatic gain and a limiter. The filter knob of each channel can
@@ -44,6 +47,8 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
   loop that keeps time
 - **A microphone** with talkover: the music goes down while you speak. Echo and reverb on your voice, in your recordings too
 - Headphones on the same device or on a second one, kept in time with the speakers
+- **Preview** a track from the library in your headphones without loading it: the headphones button on its cover. With
+  headphones on a second device it plays next to the mix; otherwise only while no deck plays
 - **Any MIDI controller**: Settings ▸ Controllers asks you to press or move each control once. Jog wheels scratch and
   nudge, buttons light up, and knobs only take over once they reach the value on screen
 - Next Up: suggestions from your own library, with the reasons
@@ -72,14 +77,35 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
 
 ![Four decks, each with its own colour, and the sampler](screenshots/four-decks.jpg)
 
-**Three layouts** (View menu, ⌘⌥1 to ⌘⌥3): Standard; Performance, with bigger waveforms and the effects and
-sampler but no library; and Prep, with small decks and a big library. **Three themes**: Dark, Midnight (pure black)
+**Four layouts** (View menu, ⌘⌥1 to ⌘⌥4): Standard; Performance, with bigger waveforms and the effects and
+sampler but no library; Prep, with small decks and a big library; and Stack, below. **Three themes**: Dark, Midnight (pure black)
 and Daylight (easier to read in a bright room). **Seven waveform styles**: Moonlight, Moonlight with Stems, Stem
 Lanes (one row each for drums, bass, voice and the rest), Bass Below (bass grows down, highs grow up), Beat Blocks
 (snapped to the beatgrid), Body and Peaks, and Neon Lines; in deck colours, spectrum colours or white. **Every deck
 can have its own colour**: click its letter next to the waveform to pick one, or set them in Settings.
 
 ![The Prep layout: small decks and a big library with ratings, colours, tags and smart crates](screenshots/library.jpg)
+
+## The Stack: mash tracks up live
+
+View ▸ Layout ▸ Stack (⌘⌥4) keeps the decks and the mixer on top and puts the Stack below them. Click a part of a
+playing deck (the whole track, its drums, bass or voice, or the rest of the music) and its next bars become a loop
+that plays on in time, also after the deck stops. Layer up to eight loops from different tracks into something new.
+
+- Catch 1, 2, 4 or 8 bars at a time. A loop is cut to the tempo of the stack and keeps the key it was played in
+- A caught part leaves its deck, so it is not heard twice. Choose Keep to leave it playing there as well, or hold ⇧
+  for one catch
+- Per loop: on or off on the next bar, solo, half or double, reverse, key up or down (with a ✓ when it fits the
+  others), echo, roll, filter, level, and a 16-step pattern to rearrange its slices
+- Scenes on F1 to F4 (Build, Drop, Break and Outro), **Bounce** to record everything that plays into one new loop,
+  **Drop** to keep a single loop for as long as you hold it, and **Clear** to start again
+- Catch the next beat onto a sampler pad, or the next bars of your microphone
+- The **MASH** channel in the mixer is the fader of the stack. While the stack plays, the crossfader runs from A
+  through the stack to B, with only the stack in the middle. With the stack quiet it is the usual crossfader
+- **Into A** or **Into B** starts that deck on the next bar, in time with the stack, and hands everything over to it
+  in four steps while the crossfader slides across
+
+![The Stack layout: a loop from each deck under the decks and the mixer, with the MASH channel between the deck channels](screenshots/stack.jpg)
 
 ## Replay and fix your sets
 
@@ -110,7 +136,8 @@ Open a set from History in the library and choose **Replay and Fix**.
 | Hot cues 1 to 4 | 1 2 3 4 | 7 8 9 0 |
 | Load the selected track | ⌘1 | ⌘2 |
 
-With four decks, Tab moves these keys to C and D, and ⌘3 and ⌘4 load them. The sampler is on Z X C V B N M and the
+With four decks, Tab moves these keys to C and D, and ⌘3 and ⌘4 load them. In the Stack layout ⇧1 to ⇧8 switch
+the loops on and off, and F1 to F4 call up the scenes. The sampler is on Z X C V B N M and the
 comma. ⌘K finds every track and most actions, ⌘F searches the library and ⌘R records. The list is also in the app:
 Help ▸ Keyboard Shortcuts.
 
@@ -127,6 +154,7 @@ the decks, the last messages and every move of the set, so it can be played back
 
 ## Not there yet
 
+- The Stack in replays: a replayed set does not bring back the loops of the stack
 - Ready-made layouts for particular controller models, and controllers that use HID instead of MIDI
 - Importing cues and playlists from other DJ apps and from Apple Music
 

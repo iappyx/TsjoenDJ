@@ -1245,6 +1245,7 @@ dependencies = [
  "tsjoen-assistant",
  "tsjoen-client",
  "tsjoen-core",
+ "tsjoen-dsp",
  "tsjoen-library",
  "tsjoen-media",
  "tsjoen-session",

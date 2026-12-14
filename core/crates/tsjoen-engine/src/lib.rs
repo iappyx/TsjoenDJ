@@ -6,8 +6,11 @@ mod deck;
 mod engine;
 mod mic;
 mod sampler;
+/// Stack.
+mod stack;
 mod track;
 
 pub use engine::{Applied, Control, Engine, OutputFrame, QUANTUM, SendError};
 pub use sampler::Sample;
+pub use stack::{Layer, Record}; // Stack.
 pub use track::{Audio, Track};

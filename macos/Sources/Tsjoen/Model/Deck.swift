@@ -68,6 +68,8 @@ final class Deck {
     /// The drums and the bass can be switched at the playhead.
     private(set) var hasDrumsBass = false
     private(set) var loopBeats: Double?
+    /// Where the running loop starts, in source samples.
+    private(set) var loopStart: Double?
     private(set) var bpm = 0.0
     private(set) var rate = 1.0
     private(set) var remaining = 0
@@ -98,6 +100,12 @@ final class Deck {
     var voice = true { didSet { if !applying, voice != oldValue { sendStems() } } }
     var drums = true { didSet { if !applying, drums != oldValue { sendDrumsBass() } } }
     var bass = true { didSet { if !applying, bass != oldValue { sendDrumsBass() } } }
+    /// How loud each part is while it is on, 0 to 1: the switches above take a part out, these
+    /// turn it down part of the way.
+    var musicLevel: Float = 1 { didSet { if !applying, musicLevel != oldValue { sendStems() } } }
+    var voiceLevel: Float = 1 { didSet { if !applying, voiceLevel != oldValue { sendStems() } } }
+    var drumsLevel: Float = 1 { didSet { if !applying, drumsLevel != oldValue { sendDrumsBass() } } }
+    var bassLevel: Float = 1 { didSet { if !applying, bassLevel != oldValue { sendDrumsBass() } } }
     var slip = false { didSet { if !applying { player?.slip(deck: id, on: slip) } } }
     /// Semitones up or down.
     var keyShift = 0 { didSet { if keyShift != oldValue, !applying { player?.keyShift(deck: id, semitones: Float(keyShift)) } } }
@@ -135,6 +143,8 @@ final class Deck {
 
     var isLoaded: Bool { track != nil }
     var hotCues: [Double?] { details?.hotCues ?? Array(repeating: nil, count: 8) }
+    /// For each hot cue, the beats of the loop it starts, if it starts one.
+    var hotLoops: [Double?] { details?.hotLoops ?? Array(repeating: nil, count: 8) }
     var sampleRate: Double { details?.grid?.sampleRate ?? current.sample_rate }
     /// Length of the loaded track in source samples.
     var length: Double { current.length }
@@ -155,6 +165,7 @@ final class Deck {
         applying = true
         (music, voice, isSeparating) = (true, true, false)
         (drums, bass, isSplittingDrumsBass) = (true, true, false)
+        (musicLevel, voiceLevel, drumsLevel, bassLevel) = (1, 1, 1, 1)
         applying = false
         if heardVocals?.track != track.id { heardVocals = nil }
         scene.waveform = nil
@@ -394,11 +405,14 @@ final class Deck {
 
     func scaleLoop(_ factor: Double) { player?.scaleLoop(deck: id, factor: factor) }
 
-    /// Plays a hot cue, or sets it at the playhead when the slot is empty.
+    /// Plays a hot cue, or sets it when the slot is empty: at the playhead, or, while a loop runs
+    /// on a track with a beat grid, as that loop.
     func hotCue(_ slot: Int, quantize: Bool, library: Library?) {
         guard hotCues.indices.contains(slot), !isElsewhere else { return }
         if hotCues[slot] != nil {
             player?.hotCue(deck: id, slot: UInt8(slot))
+        } else if isLooping, let start = loopStart, let beats = loopBeats, scene.beats != nil {
+            setHotCue(slot, max(start, 0), loop: beats, library: library)
         } else {
             var sample = position
             if quantize, let beats = scene.beats { sample = beats.sample(at: beats.beat(at: sample).rounded()) }
@@ -406,15 +420,18 @@ final class Deck {
         }
     }
 
-    func setHotCue(_ slot: Int, _ sample: Double?, library: Library?) {
+    /// Sets or clears a hot cue; with `loop` it starts a loop of that many beats.
+    func setHotCue(_ slot: Int, _ sample: Double?, loop: Double? = nil, library: Library?) {
         guard let track, var next = details, next.hotCues.indices.contains(slot) else { return }
         next.hotCues[slot] = sample
+        if next.hotLoops.indices.contains(slot) { next.hotLoops[slot] = sample == nil ? nil : loop }
         apply(next)
-        player?.setHotCue(deck: id, slot: UInt8(slot), sample: sample)
-        save(sample == nil ? "Clearing hot cue \(slot + 1)" : "Hot cue \(slot + 1)") { try library?.setCue(id: track.id, slot: UInt8(slot), sample: sample) }
+        player?.setHotCue(deck: id, slot: UInt8(slot), sample: sample, loopBeats: loop)
+        let what = sample == nil ? "Clearing hot cue \(slot + 1)" : loop == nil ? "Hot cue \(slot + 1)" : "Saving the loop on hot cue \(slot + 1)"
+        save(what) { try library?.setCue(id: track.id, slot: UInt8(slot), sample: sample, loopBeats: loop) }
     }
 
-    private func sendStems() { player?.stems(deck: id, music: music ? 1 : 0, voice: voice ? 1 : 0) }
+    private func sendStems() { player?.stems(deck: id, music: music ? musicLevel : 0, voice: voice ? voiceLevel : 0) }
 
     /// Voice and music can be switched once the voice is separated; one that is off can always come back.
     var canSwitchStems: Bool { hasVoice || !voice || !music }
@@ -423,7 +440,7 @@ final class Deck {
 
     func toggleMusic() { if canSwitchStems { music.toggle() } }
 
-    private func sendDrumsBass() { player?.drumsBass(deck: id, drums: drums ? 1 : 0, bass: bass ? 1 : 0) }
+    private func sendDrumsBass() { player?.drumsBass(deck: id, drums: drums ? drumsLevel : 0, bass: bass ? bassLevel : 0) }
 
     /// Drums and bass can be switched once they are separated; one that is off can always come back.
     var canSwitchDrumsBass: Bool { hasDrumsBass || !drums || !bass }
@@ -454,8 +471,11 @@ final class Deck {
         tempo = Float(s.tempo)
         keylock = s.keylock
         slip = s.slip
-        (music, voice) = (s.music > 0.5, s.voice > 0.5)
-        (drums, bass) = (s.drums > 0.5, s.bass > 0.5)
+        // A part that is down part of the way is on, at that level.
+        (music, voice) = (s.music > 0.001, s.voice > 0.001)
+        (drums, bass) = (s.drums > 0.001, s.bass > 0.001)
+        (musicLevel, voiceLevel) = (s.music > 0.001 ? min(s.music, 1) : 1, s.voice > 0.001 ? min(s.voice, 1) : 1)
+        (drumsLevel, bassLevel) = (s.drums > 0.001 ? min(s.drums, 1) : 1, s.bass > 0.001 ? min(s.bass, 1) : 1)
         keyShift = Int(s.keyShift)
         trim = s.trimDb
         (low, mid, high) = (Self.knob(s.low), Self.knob(s.mid), Self.knob(s.high))
@@ -498,8 +518,8 @@ final class Deck {
         set(\.hasVoice, on(TSJ_VOCALS))
         set(\.hasDrumsBass, on(TSJ_DRUMS_BASS))
         // Like the engine: music and voice count once the voice is there, drums and bass once they are.
-        let level = { (on: Bool, ready: Bool) -> Float in on || !ready ? 1 : 0 }
-        scene.parts = [level(music, hasVoice), level(voice, hasVoice), level(drums, hasDrumsBass), level(bass, hasDrumsBass)]
+        let level = { (on: Bool, amount: Float, ready: Bool) -> Float in !ready ? 1 : on ? amount : 0 }
+        scene.parts = [level(music, musicLevel, hasVoice), level(voice, voiceLevel, hasVoice), level(drums, drumsLevel, hasDrumsBass), level(bass, bassLevel, hasDrumsBass)]
         set(\.bpm, (d.bpm * 100).rounded() / 100)
         set(\.rate, (d.rate * 10_000).rounded() / 10_000)
         let left = (d.length - position) / d.sample_rate / max(d.rate, 0.1)
@@ -514,6 +534,7 @@ final class Deck {
             tempo = Float(d.rate)
             applying = false
         }
+        set(\.loopStart, isLooping ? d.loop_start : nil)
         if isLooping, let beats = scene.beats {
             let length = beats.beat(at: d.loop_end) - beats.beat(at: d.loop_start)
             set(\.loopBeats, (length * 64).rounded() / 64)

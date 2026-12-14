@@ -23,8 +23,8 @@ use tsjoen_audio_io::{
         ticks_per_second,
     },
 };
-use tsjoen_core::{Command, LoadSample, MicSettings, MixerState, SampleMode, Snapshot, snapshot::flags};
-use tsjoen_engine::{Audio, Control, Engine, Sample, SendError, Track};
+use tsjoen_core::{Command, LoadSample, MicSettings, MixerState, SampleMode, Snapshot, StackAction, snapshot::flags};
+use tsjoen_engine::{Audio, Control, Engine, Layer, Record, Sample, SendError, Track};
 use tsjoen_ipc::{FromEngine, OutputInfo, PROTOCOL, ToEngine, read_message, shm::SharedSnapshot, write_message};
 use tsjoen_media::{PcmReader, PcmWriter, times_not_locked};
 use tsjoen_session::{LogWriter, WavWriter};
@@ -586,6 +586,45 @@ impl Host {
                     ),
                 }),
             },
+            // Stack.
+            Command::Stack { action: StackAction::Layer { slot, layer: Some(ref l) } } => match PcmReader::open(&l.pcm)
+            {
+                Ok(file) => {
+                    file.lock_ready();
+                    let audio = Audio::File(Arc::new(file));
+                    self.loading.push(audio.clone());
+                    let layer = Layer { audio, beats: l.beats, anchor: l.anchor, from: l.from, record: Record::No };
+                    match self.control.load_layer(slot, Some(layer)) {
+                        Ok(seq) => self.log.sent(seq, command),
+                        Err(_) => self.busy(),
+                    }
+                }
+                Err(_) => {
+                    self.tell(&FromEngine::Problem { message: "The loop could not be caught. Try again.".into() });
+                }
+            },
+            // Stack: room for what the microphone or a bounce catches, at the tempo of the stack now.
+            Command::Stack {
+                action: StackAction::Mic { slot, beats, anchor } | StackAction::Bounce { slot, beats, anchor },
+            } => {
+                let bounce = matches!(command, Command::Stack { action: StackAction::Bounce { .. } });
+                let rate = self.info.sample_rate.max(8000);
+                let bpm = self.last().stack_bpm;
+                let beats = beats.clamp(0.25, 64.0);
+                let frames = (beats * 60.0 / bpm.clamp(20.0, 400.0) * f64::from(rate)).ceil() as usize;
+                let audio = Audio::Memory { samples: vec![0.0; frames.max(1) * 2].into(), sample_rate: rate };
+                let layer = Layer {
+                    audio,
+                    beats,
+                    anchor,
+                    from: anchor + beats,
+                    record: if bounce { Record::Stack } else { Record::Mic },
+                };
+                match self.control.load_layer(slot, Some(layer)) {
+                    Ok(seq) => self.log.sent(seq, command),
+                    Err(_) => self.busy(),
+                }
+            }
             Command::Load { deck, ref track } => match Track::open(track) {
                 Ok(t) => {
                     self.loading.push(t.audio.clone());

@@ -126,5 +126,6 @@ struct Meter: NSViewRepresentable {
     func makeNSView(context: Context) -> MeterView {
         MeterView(clock: model.clock, source: source, normal: tint.linear, hot: Ink.warning.linear, clip: Ink.record.linear)
     }
-    func updateNSView(_ view: MeterView, context: Context) {}
+    /// A deck that gets another colour gets a meter in that colour too.
+    func updateNSView(_ view: MeterView, context: Context) { view.normal = tint.linear }
 }

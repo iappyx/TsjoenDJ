@@ -62,17 +62,31 @@ public struct Knob: View {
             .animation(Motion.press, value: active)
             .overlay(Surface(hidesPointer: true, scrolls: true, handle))
             .onHover { hovering = $0 }
-            Text(active ? format(value) : label)
-                .font(Type.label)
-                .monospacedDigit()
-                .foregroundStyle(active ? Ink.text : Ink.faint)
-                .fixedSize()
-                .frame(width: size, height: 12)
+            // Without a label there is no line under the dial; the value floats over it while it turns.
+            .overlay(alignment: .top) {
+                if label.isEmpty, active {
+                    Text(format(value))
+                        .font(Type.label).monospacedDigit().foregroundStyle(Ink.text)
+                        .fixedSize()
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Color.black.opacity(0.8), in: .capsule)
+                        .offset(y: -15)
+                        .allowsHitTesting(false)
+                }
+            }
+            if !label.isEmpty {
+                Text(active ? format(value) : label)
+                    .font(Type.label)
+                    .monospacedDigit()
+                    .foregroundStyle(active ? Ink.text : Ink.faint)
+                    .fixedSize()
+                    .frame(width: size, height: 12)
+            }
         }
         .hint(hint)
         .placed(label)
         .accessibilityElement()
-        .accessibilityLabel(label)
+        .accessibilityLabel(spokenName(label))
         .accessibilityValue(format(value))
         .accessibilityAdjustableAction { move((range.upperBound - range.lowerBound) * ($0 == .increment ? 0.05 : -0.05), detented: false) }
     }
@@ -108,6 +122,8 @@ public struct Fader: View {
     @Binding var value: Float
     let range: ClosedRange<Float>
     let neutral: Float?
+    /// Share of the range around `neutral` within which a drag stops there.
+    let snap: Float
     let tint: Color
     let vertical: Bool
     let format: (Float) -> String
@@ -116,14 +132,15 @@ public struct Fader: View {
     @State private var raw: Float = 0
 
     public init(
-        _ label: String, value: Binding<Float>, in range: ClosedRange<Float> = 0...1, neutral: Float? = nil, tint: Color,
-        vertical: Bool = true, hint: String? = nil, format: @escaping (Float) -> String
+        _ label: String, value: Binding<Float>, in range: ClosedRange<Float> = 0...1, neutral: Float? = nil, snap: Float = 0.015,
+        tint: Color, vertical: Bool = true, hint: String? = nil, format: @escaping (Float) -> String
     ) {
         self.label = label
         self.hint = hint
         _value = value
         self.range = range
         self.neutral = neutral
+        self.snap = snap
         self.tint = tint
         self.vertical = vertical
         self.format = format
@@ -164,7 +181,7 @@ public struct Fader: View {
         .hint(hint ?? (label.isEmpty ? nil : label))
         .placed(label)
         .accessibilityElement()
-        .accessibilityLabel(label)
+        .accessibilityLabel(spokenName(label))
         .accessibilityValue(format(value))
         .accessibilityAdjustableAction { direction in
             raw = value
@@ -205,7 +222,7 @@ public struct Fader: View {
     private func move(_ amount: Float) {
         raw = min(max(raw + amount, range.lowerBound), range.upperBound)
         var next = raw
-        if let neutral, active, abs(raw - neutral) < (range.upperBound - range.lowerBound) * 0.015 {
+        if let neutral, active, abs(raw - neutral) < (range.upperBound - range.lowerBound) * snap {
             next = neutral
             if value != neutral { detent() }
         }
@@ -218,4 +235,11 @@ extension ClosedRange<Float> {
     func fraction(_ value: Float) -> Double {
         Double(Swift.min(Swift.max((value - lowerBound) / (upperBound - lowerBound), 0), 1))
     }
+}
+
+/// A control's label as VoiceOver should say it: "FILT ▾" is "Filter", "HIGH" is "High".
+func spokenName(_ label: String) -> String {
+    let words = label.replacingOccurrences(of: "▾", with: "").trimmingCharacters(in: .whitespaces)
+    let spelled = ["FILT": "Filter", "VOL": "Volume", "EQ": "EQ"][words] ?? words
+    return spelled == spelled.uppercased() ? spelled.capitalized : spelled
 }

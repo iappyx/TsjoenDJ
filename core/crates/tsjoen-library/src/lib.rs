@@ -93,6 +93,8 @@ pub struct TrackDetails {
     pub vocals: Vec<(f64, f64)>,
     /// Source samples.
     pub hot_cues: [Option<f64>; HOT_CUES],
+    /// Beats of the loop a hot cue starts; `None` for a hot cue that only jumps.
+    pub hot_loops: [Option<f64>; HOT_CUES],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +170,14 @@ fn to_json<T: serde::Serialize>(value: &T) -> Option<String> {
     serde_json::to_string(value).ok()
 }
 
+/// Loops that hot cues start, next to the `cues` table.
+const CUE_LOOPS: &str = "CREATE TABLE IF NOT EXISTS cue_loops (
+  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  slot INTEGER NOT NULL,
+  beats REAL NOT NULL,
+  PRIMARY KEY (track_id, slot)
+);";
+
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         Self::setup(Connection::open(path)?)
@@ -192,6 +202,9 @@ impl Library {
         if version == 0 {
             tx.execute_batch(include_str!("schema.sql"))?;
         }
+        // Added later without a new version, so that an older Tsjoen DJ still opens the library:
+        // it does not know this table and leaves it alone.
+        tx.execute_batch(CUE_LOOPS)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Self { db: Mutex::new(db), mixables: Mutex::new(None) })
@@ -257,11 +270,17 @@ impl Library {
             })
             .optional()?;
         let mut d = found.unwrap_or_default();
-        let mut stmt = db.prepare_cached("SELECT slot, sample FROM cues WHERE track_id = ?1")?;
-        for cue in stmt.query_map([id], |r| Ok((r.get::<_, u32>(0)? as usize, r.get::<_, f64>(1)?)))? {
-            let (slot, sample) = cue?;
-            if let Some(s) = d.hot_cues.get_mut(slot) {
-                *s = Some(sample);
+        let mut stmt = db.prepare_cached(
+            "SELECT c.slot, c.sample, l.beats FROM cues c
+               LEFT JOIN cue_loops l ON l.track_id = c.track_id AND l.slot = c.slot WHERE c.track_id = ?1",
+        )?;
+        let rows = stmt.query_map([id], |r| {
+            Ok((r.get::<_, u32>(0)? as usize, r.get::<_, f64>(1)?, r.get::<_, Option<f64>>(2)?))
+        })?;
+        for cue in rows {
+            let (slot, sample, beats) = cue?;
+            if let (Some(s), Some(l)) = (d.hot_cues.get_mut(slot), d.hot_loops.get_mut(slot)) {
+                (*s, *l) = (Some(sample), beats.filter(|b| b.is_finite() && *b > 0.0));
             }
         }
         Ok(d)
@@ -326,11 +345,23 @@ impl Library {
     /// Sets or clears a hot cue; `sample` is in source samples. Touching a cue counts as having
     /// checked the cues of a changed file.
     pub fn set_cue(&self, id: i64, slot: u8, sample: Option<f64>) -> Result<()> {
-        let db = self.db();
+        self.set_cue_loop(id, slot, sample, None)
+    }
+
+    /// Sets a hot cue that starts a loop of `beats` beats (`None` for one that only jumps), or
+    /// clears it with `sample` `None`.
+    pub fn set_cue_loop(&self, id: i64, slot: u8, sample: Option<f64>, beats: Option<f64>) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
         match sample {
-            Some(s) => db.execute("INSERT OR REPLACE INTO cues VALUES (?1, ?2, ?3)", params![id, slot, s])?,
-            None => db.execute("DELETE FROM cues WHERE track_id = ?1 AND slot = ?2", params![id, slot])?,
+            Some(s) => tx.execute("INSERT OR REPLACE INTO cues VALUES (?1, ?2, ?3)", params![id, slot, s])?,
+            None => tx.execute("DELETE FROM cues WHERE track_id = ?1 AND slot = ?2", params![id, slot])?,
         };
+        match beats.filter(|b| sample.is_some() && b.is_finite() && *b > 0.0) {
+            Some(b) => tx.execute("INSERT OR REPLACE INTO cue_loops VALUES (?1, ?2, ?3)", params![id, slot, b])?,
+            None => tx.execute("DELETE FROM cue_loops WHERE track_id = ?1 AND slot = ?2", params![id, slot])?,
+        };
+        tx.commit()?;
         db.execute("UPDATE tracks SET check_cues = 0 WHERE id = ?1 AND check_cues = 1", [id])?;
         Ok(())
     }

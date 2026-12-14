@@ -19,6 +19,7 @@ tsjoen-library.workspace = true
 tsjoen-analysis.workspace = true
 tsjoen-assistant.workspace = true
 tsjoen-media.workspace = true
+tsjoen-dsp.workspace = true
 tsjoen-session.workspace = true
 uniffi = "0.33"
 thiserror.workspace = true

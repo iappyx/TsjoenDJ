@@ -119,7 +119,7 @@ private struct RouteRow: View {
                     .buttonStyle(.plain).foregroundStyle(Ink.dim).opacity(hovering || swapping ? 1 : 0.35)
                     .hint("Swap this track for another that fits in the same place")
                     .accessibilityLabel("Swap \(step.track.title)")
-                    .popover(isPresented: $swapping, arrowEdge: .leading) { choices.frame(width: 300) }
+                    .popover(isPresented: $swapping, arrowEdge: .leading) { choices.frame(width: 300).systemHints() }
             }
         }
         .padding(.horizontal, 8).frame(height: 46)

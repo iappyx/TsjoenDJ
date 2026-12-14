@@ -527,7 +527,12 @@ public final class MeterView: MetalView {
         case mic(segments: Int)
     }
     let source: Source
-    private let colors: (normal: LinearColor, hot: LinearColor, clip: LinearColor)
+    private var colors: (normal: LinearColor, hot: LinearColor, clip: LinearColor)
+    /// The colour below the hot part, such as the deck's own; it can change, as the deck's colour can.
+    public var normal: LinearColor {
+        get { colors.normal }
+        set { colors.normal = newValue }
+    }
     private var held: [Float] = [0, 0]
     /// The level last told to accessibility, in whole dB.
     private var spoken: Int?

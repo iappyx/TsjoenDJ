@@ -113,7 +113,7 @@ private struct Hint: ViewModifier {
             // A text that changes while shown, such as "on" becoming "off", follows.
             .onChange(of: text) { if shown { if text == nil { hide() } else { show() } } }
             .onDisappear { hide() }
-            .modifier(OptionalHint(text: text))
+            .modifier(OptionalHint(text: text, native: center == nil))
     }
 
     private func show() {
@@ -128,11 +128,16 @@ private struct Hint: ViewModifier {
     }
 }
 
-/// For assistive technologies, the same words.
+/// For assistive technologies, the same words; where the app draws no bubbles, the system's tooltip.
 private struct OptionalHint: ViewModifier {
     let text: String?
+    let native: Bool
     func body(content: Content) -> some View {
-        if let text { content.accessibilityHint(text) } else { content }
+        if let text {
+            if native { content.help(text).accessibilityHint(text) } else { content.accessibilityHint(text) }
+        } else {
+            content
+        }
     }
 }
 
@@ -140,6 +145,10 @@ extension View {
     /// An explanation that shows under the control while the pointer rests on it, in plain words.
     /// `nil` shows nothing. Needs `hintLayer()` on the window's root view.
     public func hint(_ text: String?) -> some View { modifier(Hint(text: text)) }
+
+    /// For the inside of a popover or a sheet, windows of their own: the bubbles of the main window
+    /// would land in the wrong place, so the system's tooltips explain the controls there.
+    public func systemHints() -> some View { environment(\.hintCenter, nil) }
 
     /// Draws the help bubbles of every control inside, above everything else.
     public func hintLayer(_ center: HintCenter) -> some View {

@@ -137,6 +137,27 @@ final class SamplerModel {
         if let old { removeIfUnused(old.pcm) }
     }
 
+    /// Stack: where a sound caught from a deck is written, before it goes on a pad.
+    func newCatchFile() -> (name: String, url: URL) {
+        let pcm = "\(UUID().uuidString.prefix(8)).pcm"
+        return (pcm, folder.appending(path: pcm))
+    }
+
+    /// Stack: puts a caught sound (`pcm` in the sampler folder) on the first empty pad of this bank
+    /// that has a key, or else any empty pad. Returns the pad, or nil when the bank is full.
+    @discardableResult
+    func placeCaught(_ pcm: String, name: String, bpm: Double?) -> Int? {
+        let order = Array(0..<8) + Array(8..<Self.size)
+        guard let i = order.first(where: { i in pads[i] == nil && !grabbing.contains { $0.bank == bank && $0.slot == i } }) else {
+            removeIfUnused(pcm)
+            return nil
+        }
+        banks[bank][i] = PadSound(name: name, pcm: pcm, mode: .oneShot, gain: 0, bpm: bpm)
+        send(i)
+        save()
+        return i
+    }
+
     func fillWithBuiltIn() {
         guard !isPreparing else { return }
         isPreparing = true

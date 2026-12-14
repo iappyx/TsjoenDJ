@@ -7,6 +7,8 @@ mod library;
 mod player;
 mod session;
 mod sounds;
+/// Stack.
+mod stack;
 
 pub use analyze::*;
 pub use demo::*;
@@ -14,6 +16,7 @@ pub use library::*;
 pub use player::*;
 pub use session::*;
 pub use sounds::*;
+pub use stack::*; // Stack.
 
 uniffi::setup_scaffolding!();
 

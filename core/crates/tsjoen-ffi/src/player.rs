@@ -9,8 +9,8 @@ use std::{
 };
 use tsjoen_client::{Client, Event};
 use tsjoen_core::{
-    Command as C, FxSlot, HOT_CUES, LoadSample, LoadTrack, Mark, MicSettings, MixerState, Motion, SampleMode, Stem,
-    SyncMode,
+    Command as C, FxSlot, HOT_CUES, LoadSample, LoadTrack, Mark, MicSettings, MixerState, Motion, SampleMode,
+    StackAction, Stem, SyncMode,
 };
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -343,12 +343,17 @@ impl Player {
         for (to, from) in hot_cues.iter_mut().zip(&details.hot_cues) {
             *to = *from;
         }
+        let mut hot_loops = [None; HOT_CUES];
+        for (to, from) in hot_loops.iter_mut().zip(&details.hot_loops) {
+            *to = *from;
+        }
         let track = LoadTrack {
             track_id,
             pcm: pcm.into(),
             grid: details.grid.as_ref().and_then(Grid::to_core),
             auto_gain_db: details.auto_gain_db,
             hot_cues,
+            hot_loops,
             start,
         };
         self.send(C::Load { deck, track: Box::new(track) });
@@ -403,8 +408,9 @@ impl Player {
         self.send(C::HotCue { deck, index: slot });
     }
 
-    pub fn set_hot_cue(&self, deck: u8, slot: u8, sample: Option<f64>) {
-        self.send(C::SetHotCue { deck, index: slot, sample });
+    /// Stores or clears a hot cue; with `loop_beats` it starts a loop of that many beats.
+    pub fn set_hot_cue(&self, deck: u8, slot: u8, sample: Option<f64>, loop_beats: Option<f64>) {
+        self.send(C::SetHotCue { deck, index: slot, sample, loop_beats });
     }
 
     /// Loops `beats` from here, or stops looping.
@@ -523,6 +529,105 @@ impl Player {
     pub fn fx(&self, unit: u8, slot: u8, s: FxSettings) {
         let settings = FxSlot { kind: s.kind, on: s.on, amount: s.amount, color: s.color, beats: s.beats };
         self.send(C::Fx { unit, slot, settings });
+    }
+
+    /// Stack: puts the loop in working file `pcm`, `beats` beats long, on layer `slot`. Its first
+    /// frame plays at stack beat `anchor`, and it is heard from stack beat `from`.
+    pub fn stack_layer(&self, slot: u8, pcm: String, beats: f64, anchor: f64, from: f64) {
+        let layer = Some(Box::new(tsjoen_core::LoadLayer { pcm: pcm.into(), beats, anchor, from }));
+        self.send(C::Stack { action: StackAction::Layer { slot, layer } });
+    }
+
+    /// Stack: lets the loop on layer `slot` fade out and go.
+    pub fn stack_clear(&self, slot: u8) {
+        self.send(C::Stack { action: StackAction::Layer { slot, layer: None } });
+    }
+
+    /// Stack: catches `beats` beats of the microphone on layer `slot`, from stack beat `anchor`.
+    pub fn stack_mic(&self, slot: u8, beats: f64, anchor: f64) {
+        self.send(C::Stack { action: StackAction::Mic { slot, beats, anchor } });
+    }
+
+    /// Stack: level of the whole stack, linear.
+    pub fn stack_level(&self, level: f32) {
+        self.send(C::Stack { action: StackAction::Level { level } });
+    }
+
+    /// Stack: level of one layer, linear; 0 mutes it.
+    pub fn stack_layer_level(&self, slot: u8, level: f32) {
+        self.send(C::Stack { action: StackAction::LayerLevel { slot, level } });
+    }
+
+    /// Stack: a chopped layer only sounds where a pad plays it.
+    pub fn stack_chop(&self, slot: u8, on: bool) {
+        self.send(C::Stack { action: StackAction::Chop { slot, on } });
+    }
+
+    /// Stack: plays slice `slice` (0 to 15) of a chopped layer from the next sixteenth, or stops.
+    pub fn stack_pad(&self, slot: u8, slice: Option<u8>) {
+        self.send(C::Stack { action: StackAction::Pad { slot, slice } });
+    }
+
+    /// Stack: mutes every layer but `keep`; `None` brings them back on the next bar, or starts
+    /// deck `into` on that bar while the stack goes silent.
+    pub fn stack_drop(&self, keep: Option<u8>, into: Option<u8>) {
+        self.send(C::Stack { action: StackAction::Drop { keep, into } });
+    }
+
+    /// Stack: switches a layer on or off on the next bar.
+    pub fn stack_layer_on(&self, slot: u8, on: bool) {
+        self.send(C::Stack { action: StackAction::LayerOn { slot, on } });
+    }
+
+    /// Stack: repeats only the first `span` of a layer's loop: 1, ½, ¼ or ⅛.
+    pub fn stack_span(&self, slot: u8, span: f64) {
+        self.send(C::Stack { action: StackAction::Span { slot, span } });
+    }
+
+    /// Stack: plays a layer backwards.
+    pub fn stack_reverse(&self, slot: u8, on: bool) {
+        self.send(C::Stack { action: StackAction::Reverse { slot, on } });
+    }
+
+    /// Stack: the slice each of 16 steps plays, -1 silent; empty plays the loop as it is.
+    pub fn stack_pattern(&self, slot: u8, steps: Vec<i8>) {
+        let steps = <[i8; 16]>::try_from(steps).ok();
+        self.send(C::Stack { action: StackAction::Pattern { slot, steps } });
+    }
+
+    /// Stack: shifts a layer's key by `semitones`, at the same tempo.
+    pub fn stack_key(&self, slot: u8, semitones: f32) {
+        self.send(C::Stack { action: StackAction::Key { slot, semitones } });
+    }
+
+    /// Stack: a layer's filter, -1 low-pass to 1 high-pass.
+    pub fn stack_filter(&self, slot: u8, amount: f32) {
+        self.send(C::Stack { action: StackAction::Filter { slot, amount } });
+    }
+
+    /// Stack: an effect on a layer, 0 echo or 1 roll; `None` off.
+    pub fn stack_effect(&self, slot: u8, kind: Option<u8>) {
+        self.send(C::Stack { action: StackAction::Effect { slot, kind } });
+    }
+
+    /// Stack: catches `beats` beats of what the other layers play on layer `slot`, from stack beat `anchor`.
+    pub fn stack_bounce(&self, slot: u8, beats: f64, anchor: f64) {
+        self.send(C::Stack { action: StackAction::Bounce { slot, beats, anchor } });
+    }
+
+    /// Stack: the crossfader runs from A through the stack to B.
+    pub fn stack_three_way(&self, on: bool) {
+        self.send(C::Stack { action: StackAction::ThreeWay { on } });
+    }
+
+    /// Stack: starts a deck on the next bar of the stack.
+    pub fn stack_start_deck(&self, deck: u8) {
+        self.send(C::Stack { action: StackAction::StartDeck { deck } });
+    }
+
+    /// Stack: a deck that `stack_start_deck` would start does not, if it has not started yet.
+    pub fn stack_cancel_start(&self) {
+        self.send(C::Stack { action: StackAction::CancelStart });
     }
 
     /// Fills a sampler pad with a decoded working file.

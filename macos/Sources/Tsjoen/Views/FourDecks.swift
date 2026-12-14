@@ -49,6 +49,8 @@ struct CompactDeckView: View {
                 .opacity(isTargeted ? 1 : deck.isEnding ? 0.8 : 0)
                 .animation(deck.isEnding ? .easeInOut(duration: 0.7).repeatForever() : Motion.press, value: deck.isEnding)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Deck \(deck.ink.letter)")
         .dropDestination(for: URL.self) { urls, _ in
             model.add(Array(urls.filter(\.isFileURL).prefix(1)), loadOn: deck)
             return !urls.isEmpty
@@ -190,7 +192,7 @@ struct CompactDeckView: View {
                 .disabled(deck.scene.beats == nil)
         default:
             let cue = deck.hotCues[i]
-            Pad(cue == nil ? "Set hot cue \(i + 1)" : "Hot cue \(i + 1)", title: "\(i + 1)", filled: cue != nil, tint: CueInk.colors[i],
+            Pad(cue == nil ? "Set hot cue \(i + 1)" : "Hot cue \(i + 1)", title: "\(i + 1)", subtitle: deck.hotLoops[i].map { "loop \(Pads.beatsText($0))" }, filled: cue != nil, tint: CueInk.colors[i],
                 hint: Pads.cueHint(i, model: model, deck: deck), press: { deck.hotCue(i, quantize: model.quantize, library: model.library) })
                 .contextMenu { if cue != nil { Button("Delete Cue \(i + 1)", role: .destructive) { deck.setHotCue(i, nil, library: model.library) } } }
         }
@@ -288,6 +290,8 @@ struct FourMixerView: View {
                 .frame(maxHeight: .infinity)
             }
             .frame(width: 70)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Deck \(deck.ink.letter) channel")
         }
     }
 }

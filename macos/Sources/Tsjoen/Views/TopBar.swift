@@ -7,8 +7,8 @@ struct TopBar: View {
     @AppStorage("showsSampler") private var showsSampler = false
     @AppStorage("layout") private var layout = Layout.standard
     /// The bars as they really are: Prep has none, Performance always has both.
-    private var effectsShown: Bool { layout == .performance || showsEffects && layout != .prep }
-    private var samplerShown: Bool { layout == .performance || showsSampler && layout != .prep }
+    private var effectsShown: Bool { layout == .performance || showsEffects && layout != .prep && layout != .stack }
+    private var samplerShown: Bool { layout == .performance || showsSampler && layout != .prep && layout != .stack }
     private var barsFollowLayout: Bool { layout != .standard }
     @AppStorage("showsMic") private var showsMic = false
 

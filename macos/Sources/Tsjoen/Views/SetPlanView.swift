@@ -286,7 +286,7 @@ private struct SetDot: View {
         .buttonStyle(.plain)
         .hint("\(word): \((link.problems.isEmpty ? link.reasons : link.problems).joined(separator: ", ")). Click for more.")
         .accessibilityLabel("Change \(index + 1): \(word)")
-        .popover(isPresented: $open, arrowEdge: .bottom) { details.frame(width: 320) }
+        .popover(isPresented: $open, arrowEdge: .bottom) { details.frame(width: 320).systemHints() }
     }
 
     private var details: some View {

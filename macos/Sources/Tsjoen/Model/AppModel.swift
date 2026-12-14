@@ -40,7 +40,9 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var mixer = Mixer(model: self)
     @ObservationIgnored private(set) lazy var assistant = Assistant(model: self)
     @ObservationIgnored private(set) lazy var setPlan = SetPlan(model: self)
+    @ObservationIgnored private(set) lazy var preview = Preview(model: self, silent: ProcessInfo.processInfo.environment["TSJOEN_SILENT"] != nil || Harness.isActive)
     @ObservationIgnored private(set) lazy var gig = GigMode(model: self)
+    @ObservationIgnored private(set) lazy var stack = Stack(model: self, folder: places.cache.appending(path: "Stack", directoryHint: .isDirectory))  // Stack.
     @ObservationIgnored private(set) lazy var mic = Microphone(model: self, store: Harness.isActive ? nil : .standard)
     @ObservationIgnored private(set) lazy var controllers = Controllers(model: self, folder: places.support.appending(path: "Controllers", directoryHint: .isDirectory))
     @ObservationIgnored private(set) lazy var sampler = SamplerModel(folder: places.samples) { [weak self] in self?.tell($0, "exclamationmark.triangle.fill", problem: true) }
@@ -441,6 +443,8 @@ final class AppModel {
             assistant.update(frame.time)
             gig.update(frame.time)
         }
+        preview.update()
+        stack.update(frame.snapshot)  // Stack.
         let s = frame.snapshot
         sampler.update(s.samples)
         let seconds = s.sample_rate > 0 ? (Double(s.recorded) / s.sample_rate).wholeOrZero : 0

@@ -521,11 +521,21 @@ impl Deck {
 
     /// Jumps to hot cue `index` and plays from there. With `quantize`, a playing deck lands on the
     /// same place within the beat as it was. A stopped deck with beat sync on starts in line with
-    /// `leader`, as with Play. An empty hot cue does nothing.
+    /// `leader`, as with Play. A hot cue with a loop starts that loop from the cue, a whole number
+    /// of beats long. An empty hot cue does nothing.
     pub fn hot_cue(&mut self, index: u8, quantize: bool, leader: Option<Leader>, sinc: &Sinc) {
         let cue = self.track.as_ref().and_then(|t| *t.hot_cues.get(index as usize)?).filter(|c| c.is_finite());
+        let beats = self.track.as_ref().and_then(|t| *t.hot_loops.get(index as usize)?);
         if let Some(cue) = cue {
             self.seek(cue, quantize, sinc);
+            // In time, the jump may land up to half a beat before the cue: it plays into the loop.
+            let looped = beats
+                .filter(|b| (0.01..=512.0).contains(b))
+                .and_then(|b| self.grid().and_then(|g| self.place_loop(g, g.beat_at(cue), b, b.min(1.0))));
+            if looped.is_some() {
+                self.change_loop(looped, sinc);
+                self.leave_ghost(self.slip);
+            }
             if !self.playing {
                 self.snap_to(leader, sinc);
                 self.start();
@@ -533,10 +543,13 @@ impl Deck {
         }
     }
 
-    /// Stores hot cue `index` at `sample` (source samples), or clears it with `None`.
-    pub fn set_hot_cue(&mut self, index: u8, sample: Option<f64>) {
-        if let Some(slot) = self.track.as_mut().and_then(|t| t.hot_cues.get_mut(index as usize)) {
-            *slot = sample;
+    /// Stores hot cue `index` at `sample` (source samples), or clears it with `None`. With
+    /// `loop_beats` it starts a loop of that many beats.
+    pub fn set_hot_cue(&mut self, index: u8, sample: Option<f64>, loop_beats: Option<f64>) {
+        if let Some(t) = self.track.as_mut()
+            && let (Some(slot), Some(beats)) = (t.hot_cues.get_mut(index as usize), t.hot_loops.get_mut(index as usize))
+        {
+            (*slot, *beats) = (sample, loop_beats.filter(|_| sample.is_some()));
         }
     }
 

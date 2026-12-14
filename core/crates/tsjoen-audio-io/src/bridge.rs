@@ -141,6 +141,12 @@ impl BridgeReader {
         }
     }
 
+    /// Seconds between a frame arriving at the source and the moment the output it is read
+    /// into is heard; 0 until it runs. Real-time safe.
+    pub fn delay(&self) -> f64 {
+        if self.running { self.distance / self.from_rate } else { 0.0 }
+    }
+
     /// Fills `out`, whose first frame plays at device time `starts_at` (seconds). Silence until
     /// enough is buffered. Real-time safe.
     pub fn read(&mut self, out: &mut [Frame], starts_at: f64) {

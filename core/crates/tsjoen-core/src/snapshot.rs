@@ -90,6 +90,19 @@ pub struct Snapshot {
     /// Musical time of the leading deck, in beats, at `frames`; runs on at its own pace when
     /// nothing leads.
     pub beat: f64,
+    /// Stack: its clock in beats at `frames`. It follows the leading deck, and leads when no deck
+    /// plays.
+    pub stack_beat: f64,
+    /// Stack: the beat on which its first bar starts; bars follow every 4 beats.
+    pub stack_origin: f64,
+    /// Stack: its tempo in BPM.
+    pub stack_bpm: f64,
+    /// Stack: layers that hold a loop or are catching one, one bit each.
+    pub stack_layers: u64,
+    /// Stack: layers heard right now, one bit each.
+    pub stack_sounding: u64,
+    /// Stack: loudest sample it played in the last block, linear.
+    pub stack_peak: f64,
 }
 
 /// Size of a snapshot in 64-bit words.

@@ -209,6 +209,7 @@ struct SmartCrateEditor: View {
             Button { rules.removeAll { $0.id == rule.wrappedValue.id } } label: { Image(systemName: "minus.circle") }
                 .buttonStyle(.borderless).disabled(rules.count == 1)
                 .help(rules.count == 1 ? "A smart crate needs at least one rule" : "Remove this rule")
+                .accessibilityLabel("Remove this rule")
         }
         .textFieldStyle(.roundedBorder)
     }

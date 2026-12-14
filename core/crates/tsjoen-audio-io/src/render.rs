@@ -133,6 +133,7 @@ impl Renderer {
         if let Some(mic) = &mut self.mic {
             let input = &mut self.mic_buffer[..self.frames];
             mic.read(input, heard_at as f64 / self.ticks_per_second);
+            self.engine.set_input_delay(mic.delay());
             self.engine.process_with_input(out, input);
         } else {
             self.engine.process(out);

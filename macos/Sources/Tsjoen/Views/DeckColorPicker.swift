@@ -121,7 +121,7 @@ private struct WavePreview: View {
 extension View {
     /// Opens the colour picker of deck `index` when `isPresented` is set.
     func deckColorPopover(_ index: Int, isPresented: Binding<Bool>) -> some View {
-        popover(isPresented: isPresented, arrowEdge: .bottom) { DeckColorPicker(index: index) }
+        popover(isPresented: isPresented, arrowEdge: .bottom) { DeckColorPicker(index: index).systemHints() }
     }
 }
 

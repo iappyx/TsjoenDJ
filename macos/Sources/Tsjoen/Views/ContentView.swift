@@ -18,6 +18,7 @@ struct ContentView: View {
         case .standard: model.showsFour ? (260, 264) : (210, 214)
         case .performance: model.showsFour ? (300, 320) : (280, 320)
         case .prep: (120, 130)
+        case .stack: (110, 130)
         }
     }
 
@@ -53,7 +54,13 @@ struct ContentView: View {
                     .frame(minHeight: model.replay == nil ? tallestBar : 0, idealHeight: barsHeight, maxHeight: barsHeight)
                     .layoutPriority(2)
                 }
-                if layout != .performance || model.replay != nil {
+                if layout == .stack, model.replay == nil {
+                    // Stack.
+                    StackPanel(model: model)
+                        .padding([.horizontal, .bottom], Space.medium)
+                        .frame(minHeight: 280)
+                        .transition(.opacity)
+                } else if layout != .performance || model.replay != nil {
                     HStack(spacing: Space.medium) {
                         if let replay = model.replay {
                             ReplayPanel(model: model, replay: replay).transition(.opacity)
@@ -84,6 +91,7 @@ struct ContentView: View {
         .animation(Motion.move, value: layout)
         // Views that read colours follow the theme by themselves; nothing is rebuilt.
         .onChange(of: theme, initial: true) { Theme.current = theme }
+        .onChange(of: layout, initial: true) { model.stack.layoutChanged(isStack: layout == .stack) }  // Stack.
         .onChange(of: waveColors, initial: true) { model.allDecks.forEach { $0.recolor(waveColors) } }
         .onChange(of: DeckColors.shared.chosen) { model.allDecks.forEach { $0.recolor(waveColors) } }
         .background(Harness.isActive ? .clear : Ink.room)
@@ -97,8 +105,8 @@ struct ContentView: View {
         }
     }
 
-    private var showsEffectsBar: Bool { showsEffects && layout != .prep || layout == .performance }
-    private var showsSamplerBar: Bool { showsSampler && layout != .prep || layout == .performance }
+    private var showsEffectsBar: Bool { showsEffects && layout != .prep && layout != .stack || layout == .performance }
+    private var showsSamplerBar: Bool { showsSampler && layout != .prep && layout != .stack || layout == .performance }
     private var hasBars: Bool { showsEffectsBar || showsMic || showsSamplerBar }
     /// The bars at their full height, with their spacing.
     private var barsHeight: CGFloat {
@@ -278,12 +286,15 @@ enum Layout: String, CaseIterable, Identifiable {
     case performance = "Performance"
     /// For preparing: small decks and a big library.
     case prep = "Prep"
+    /// Stack: the decks and the mixer, with loops caught from them underneath.
+    case stack = "Stack"
     var id: String { rawValue }
     var help: String {
         switch self {
         case .standard: "Decks, mixer and library"
         case .performance: "Bigger waveforms, effects and sampler; the library steps aside"
         case .prep: "Small decks and a big library, to sort and listen"
+        case .stack: "Decks and mixer, with a mashup of loops caught from them underneath"
         }
     }
 }

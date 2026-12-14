@@ -67,7 +67,8 @@ struct SamplerBar: View {
     }
 }
 
-private struct SamplePad: View {
+// Stack: also on the Stack layout, under the loops.
+struct SamplePad: View {
     let sampler: SamplerModel
     let index: Int
     @State private var isTargeted = false

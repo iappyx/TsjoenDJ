@@ -51,7 +51,7 @@ struct ControllerSettings: View {
         .formStyle(.grouped)
         .frame(height: 520)
         .sheet(isPresented: $showsGuide, onDismiss: { controllers.endGuide() }) {
-            ControllerGuide(controllers: controllers) { showsGuide = false }
+            ControllerGuide(controllers: controllers) { showsGuide = false }.systemHints()
         }
         // The last step ends the guide by itself.
         .onChange(of: controllers.guide == nil) { if controllers.guide == nil { showsGuide = false } }

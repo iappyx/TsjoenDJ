@@ -34,11 +34,22 @@ public struct DeckColor: Identifiable, Hashable, Sendable, Codable {
             let c = NSColor(colorSpace: .displayP3, hue: h, saturation: min(max(s, 0), 1), brightness: min(max(b, 0), 1), alpha: 1)
             return UInt32((c.redComponent * 255).rounded()) << 16 | UInt32((c.greenComponent * 255).rounded()) << 8 | UInt32((c.blueComponent * 255).rounded())
         }
-        // Very dark picks are lifted, or the waveform would vanish against the dark room.
-        let bright = max(b, 0.55)
+        // Dark picks are lifted until they look light enough to read on the dark room: deep blues
+        // need more than yellows, so it goes by how light the colour looks, not by brightness alone.
+        var (sat, bright) = (s, max(b, 0.55))
+        for _ in 0..<40 where Self.lightness(h, sat, bright) < 0.3 {
+            if bright < 1 { bright = min(bright + 0.05, 1) } else { sat = max(sat - 0.05, 0) }
+        }
         return DeckColor(
-            name: "Custom", accent: hex(h, s, bright), low: hex(h, s * 1.15 + 0.12, bright * 0.86),
-            mid: hex(h, s * 0.95, min(bright * 1.04, 1)), high: hex(h, s * 0.14, 1))
+            name: "Custom", accent: hex(h, sat, bright), low: hex(h, sat * 1.15 + 0.12, bright * 0.86),
+            mid: hex(h, sat * 0.95, min(bright * 1.04, 1)), high: hex(h, sat * 0.14, 1))
+    }
+
+    /// How light a colour looks, 0 for black to 1 for white: relative luminance in sRGB.
+    static func lightness(_ h: CGFloat, _ s: CGFloat, _ b: CGFloat) -> CGFloat {
+        let c = NSColor(colorSpace: .displayP3, hue: h, saturation: s, brightness: b, alpha: 1).usingColorSpace(.sRGB) ?? .white
+        func linear(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent) + 0.0722 * linear(c.blueComponent)
     }
 
     public var swiftUI: Color { Ink.rgb(accent) }

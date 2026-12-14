@@ -645,7 +645,7 @@ impl Ctx<'_> {
             C::HotCue { deck: d, index } => {
                 (Kind::Transport, Some(*d), format!("Hot cue {} on {}", index + 1, deck(*d)), false)
             }
-            C::SetHotCue { deck: d, index, sample } => (
+            C::SetHotCue { deck: d, index, sample, .. } => (
                 Kind::Setup,
                 Some(*d),
                 format!("{} hot cue {} on {}", if sample.is_some() { "Set" } else { "Clear" }, index + 1, deck(*d)),

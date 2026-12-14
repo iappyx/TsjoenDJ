@@ -4,6 +4,7 @@ import TsjoenDesign
 
 struct MixerView: View {
     @Bindable var model: AppModel
+    @AppStorage("layout") private var layout = Layout.standard
 
     var body: some View {
         Card {
@@ -18,12 +19,21 @@ struct MixerView: View {
                 HStack(spacing: 10) {
                     Text("A").foregroundStyle(model.decks[0].ink.accent)
                     Fader(
-                        "Crossfader", value: $model.crossfader, neutral: 0.5, tint: .white, vertical: false,
-                        hint: "Crossfader: slide from deck A to deck B. In the middle both play fully. Double-click to centre."
+                        // Stack: a wider stop in the middle, where the stack plays alone.
+                        "Crossfader", value: $model.crossfader, neutral: 0.5, snap: 0.04, tint: .white, vertical: false,
+                        hint: model.stack.isThreeWay
+                            ? "Crossfader: from deck A through the stack (MASH, in the middle) to deck B. Around the middle only the stack plays; in between you hear both neighbours. With the stack empty, it is the usual crossfader."
+                            : "Crossfader: slide from deck A to deck B. In the middle both play fully. Double-click to centre."
                     ) {
                         $0 == 0.5 ? "Middle" : "\(Int(abs($0 - 0.5) * 200)) percent to \($0 < 0.5 ? "A" : "B")"
                     }
                     .frame(height: 34)
+                    .overlay(alignment: .bottom) {
+                        // Stack: the middle of the crossfader is the stack alone.
+                        if model.stack.isThreeWay {
+                            Text("MASH").font(.system(size: 8.5, weight: .heavy)).foregroundStyle(Ink.dim).offset(y: 9).allowsHitTesting(false)
+                        }
+                    }
                     Text("B").foregroundStyle(model.decks[1].ink.accent)
                 }
                 .font(.system(size: 13, weight: .heavy, design: .rounded))
@@ -55,6 +65,8 @@ struct MixerView: View {
         }
         .frame(width: 48)
         .frame(maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Deck \(letter) EQ")
     }
 
     private func channel(_ deck: Deck) -> some View {
@@ -83,6 +95,8 @@ struct MixerView: View {
                 .frame(width: 46)
         }
         .frame(maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Deck \(deck.ink.letter) channel")
     }
 
     private var master: some View {
@@ -93,7 +107,16 @@ struct MixerView: View {
             ) {
                 $0 <= 0.001 ? "Off" : String(format: "%+.1f", 20 * log10($0))
             }
-            Meter(model: model, source: .master, tint: Ink.rgb(0x58D68D)).frame(width: 20).frame(maxHeight: .infinity)
+            if layout == .stack {
+                // Stack: its channel next to a slimmer master meter.
+                HStack(spacing: 6) {
+                    Meter(model: model, source: .master, tint: Ink.rgb(0x58D68D)).frame(width: 8)
+                    MashChannel(stack: model.stack)
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                Meter(model: model, source: .master, tint: Ink.rgb(0x58D68D)).frame(width: 20).frame(maxHeight: .infinity)
+            }
             HStack(spacing: 10) {
                 Knob(
                     "MIX", value: $model.cueMix, neutral: 0, tint: .white, size: 26,

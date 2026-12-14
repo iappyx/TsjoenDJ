@@ -84,6 +84,8 @@ pub struct TrackDetails {
     pub vocals: Vec<TimeRange>,
     /// Eight slots, in source samples.
     pub hot_cues: Vec<Option<f64>>,
+    /// For each slot, the beats of the loop it starts, if it starts one.
+    pub hot_loops: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -268,6 +270,7 @@ impl Library {
                 .collect(),
             vocals: d.vocals.iter().map(|v| TimeRange { start: v.0, end: v.1 }).collect(),
             hot_cues: d.hot_cues.to_vec(),
+            hot_loops: d.hot_loops.to_vec(),
         })
     }
 
@@ -303,8 +306,9 @@ impl Library {
         self.store.set_grid(id, &g, bpm).map_err(CoreError::new)
     }
 
-    pub fn set_cue(&self, id: i64, slot: u8, sample: Option<f64>) -> Result<()> {
-        self.store.set_cue(id, slot, sample).map_err(CoreError::new)
+    /// Sets or clears a hot cue; with `loop_beats` it starts a loop of that many beats.
+    pub fn set_cue(&self, id: i64, slot: u8, sample: Option<f64>, loop_beats: Option<f64>) -> Result<()> {
+        self.store.set_cue_loop(id, slot, sample, loop_beats).map_err(CoreError::new)
     }
 
     pub fn mark_played(&self, id: i64) -> Result<()> {
