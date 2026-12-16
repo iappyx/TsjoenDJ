@@ -245,7 +245,7 @@ struct TrackTable: NSViewRepresentable {
                 cell.onDoubleClick = { [weak self, browser] in
                     // A double click loads the track; its first click must not leave a rating behind.
                     if let last = self?.lastRated, last.id == track.id, Date.now.timeIntervalSince(last.at) <= NSEvent.doubleClickInterval + 0.25 {
-                        browser.rate([last.id], last.before)
+                        browser.undoRating(of: last.id, back: last.before)
                     }
                     self?.lastRated = nil
                 }

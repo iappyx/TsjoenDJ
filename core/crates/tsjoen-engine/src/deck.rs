@@ -91,6 +91,8 @@ pub struct Deck {
     /// Levels of the music, the voice, the drums and the bass: wanted, and on their way there.
     stems: [f32; 4],
     stems_now: [Smooth; 4],
+    /// The last quantum before the channel strip; see `dry`.
+    dry: [Frame; QUANTUM],
     slip: bool,
     /// Where the song would be without the loop, scratch or motion on top.
     ghost: Option<f64>,
@@ -177,6 +179,7 @@ impl Deck {
             motion: None,
             stems: [1.0; 4],
             stems_now: [Smooth::new(1.0, 0.005, out_rate); 4],
+            dry: [[0.0; 2]; QUANTUM],
             slip: false,
             ghost: None,
             slicing: false,
@@ -1293,14 +1296,22 @@ impl Deck {
         self.fader.set(level.clamp(0.0, 1.0).powi(2));
     }
 
+    /// The last quantum before the trim, EQ, filter and fader, with the automatic gain: what a
+    /// mixer outside the app gets.
+    pub fn dry(&self) -> &[Frame; QUANTUM] {
+        &self.dry
+    }
+
     /// Renders one quantum. Returns the signal before and after the fader. `beat` is the
     /// musical time at its first frame, for the echoes of the filter knob.
     pub fn render(&mut self, pre: &mut [Frame; QUANTUM], post: &mut [Frame; QUANTUM], sinc: &Sinc, beat: Beat) {
         self.render_track(pre, sinc);
         let (mut pre_peak, mut peak) = (0.0f32, 0.0f32);
         for (i, (a, b)) in pre.iter_mut().zip(post.iter_mut()).enumerate() {
-            let gain = self.auto_gain.tick() * self.trim.tick();
+            let auto = self.auto_gain.tick();
+            let gain = auto * self.trim.tick();
             let at = Beat { position: beat.position + i as f64 / beat.frames, frames: beat.frames };
+            self.dry[i] = finite([a[0] * auto, a[1] * auto]);
             *a = finite(self.filter.tick(self.eq.tick([a[0] * gain, a[1] * gain]), at));
             let fader = self.fader.tick();
             *b = [a[0] * fader, a[1] * fader];

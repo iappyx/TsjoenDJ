@@ -54,6 +54,18 @@ struct TsjoenCommands: Commands {
             Divider()
             Button("Report a Problem…") { model.reportProblem() }.keyboardShortcut("r", modifiers: [.command, .shift])
         }
+        // During Replay and Fix, Undo and Redo are those of the replay.
+        CommandGroup(replacing: .undoRedo) {
+            let edits = model.browser.edits
+            if let replay = model.replay {
+                Button(replay.undoLabel.map { "Undo \($0)" } ?? "Undo") { replay.undo() }.keyboardShortcut("z").disabled(replay.undoLabel == nil)
+                Button(replay.redoLabel.map { "Redo \($0)" } ?? "Redo") { replay.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(replay.redoLabel == nil)
+            } else {
+                Button(edits.undoName.map { "Undo \($0)" } ?? "Undo") { edits.undo() }.keyboardShortcut("z")
+                Button(edits.redoName.map { "Redo \($0)" } ?? "Redo") { edits.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Add Music…") { model.chooseMusic() }.keyboardShortcut("o")
             Button("Add Demo Tracks") { model.addDemoTracks() }.disabled(model.importing != nil)
@@ -82,7 +94,7 @@ struct TsjoenCommands: Commands {
             Divider()
             ForEach(model.decks, id: \.index) { deck in
                 Button("\(deck.pauses ? "Pause" : "Play") Deck \(deck.ink.letter)") { deck.togglePlay() }.disabled(!deck.isLoaded)
-                Button("\(deck.isSynced ? "Stop Syncing" : "Sync") Deck \(deck.ink.letter)") { deck.toggleSync() }.disabled(!deck.isLoaded)
+                Button("\(deck.isSynced ? "Stop Syncing" : "Sync") Deck \(deck.ink.letter)") { deck.pressSync() }.disabled(!deck.isLoaded)
             }
             Divider()
             Button(!model.isRecording ? "Start Recording" : "Stop Recording") { model.toggleRecording() }.keyboardShortcut("r")

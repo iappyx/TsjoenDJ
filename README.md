@@ -36,6 +36,11 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
 
 **Mixing**
 - Beat sync, keylock, key shift, loops, loop rolls, eight hot cues, beat jump, slip, reverse, brake and scratching
+- **Phrases**: a meter next to the countdown shows the bar of the eight-bar phrase each deck is at, and turns green when
+  two decks are in step. ⇧ with Sync lines the phrases up. ⇧ with Play, a hot cue, a loop, a jump or a part waits for
+  the next phrase and counts down to it; Esc calls it off
+- **Cues at the sections**, if you like (Settings ▸ Mixing): empty pads get the intro, drops and breaks of a track for
+  as long as it is on the deck, and right-click keeps one
 - **Saved loops**: press an empty hot cue while a loop plays, and that pad starts the loop again later, also
   another night. ‹ Move and Move › shift a running loop by its own length
 - **Slicer**: eight pads for the eight beats of the two bars that are playing. Hold one to repeat it; let go and the
@@ -47,6 +52,10 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
   loop that keeps time
 - **A microphone** with talkover: the music goes down while you speak. Echo and reverb on your voice, in your recordings too
 - Headphones on the same device or on a second one, kept in time with the speakers
+- **A mixer outside the app**: with a club mixer or an audio interface of several outputs, each deck (and the stack,
+  sampler and mic) goes to outputs of its own and the mixer does the mixing (Settings ▸ Audio ▸ Mixer)
+- **MIDI clock out** for drum machines, grooveboxes and other software: 24 pulses a beat at the tempo of the decks,
+  and CLOCK starts them on the next phrase
 - **Preview** a track from the library in your headphones without loading it: the headphones button on its cover. With
   headphones on a second device it plays next to the mix; otherwise only while no deck plays
 - **Any MIDI controller**: Settings ▸ Controllers asks you to press or move each control once. Jog wheels scratch and
@@ -68,6 +77,8 @@ nothing locked away. It runs on your Mac only, with no telemetry, and never chan
 - Crates, and **smart crates** that fill themselves from rules such as "4 stars or more, 120 to 126 BPM, not played
   for a month"
 - Playlists in and out (M3U), and a history of your sets with tracklists
+- **Undo** (⌘Z) and Redo for ratings, colours, tags, comments, crates, smart crates and hot cues, also a crate you
+  deleted or a set you reordered
 - A backup of your library on every day you use the app, and Settings ▸ Library ▸ Restore Backup… to go back to one
 - Moved or renamed files are found again with their ratings, tags and cues; for the rest there is Locate… in the
   track's menu
@@ -143,7 +154,7 @@ Help ▸ Keyboard Shortcuts.
 
 ## Settings
 
-Tsjoen DJ ▸ Settings (⌘,) has the theme, layout, waveform style and deck colours, the audio devices and buffer, where
+Tsjoen DJ ▸ Settings (⌘,) has a search field and the theme, layout, waveform style and deck colours, the audio devices and buffer, where
 recordings go, the tempo range, how the Mix button behaves, splitting voices and the drums and bass model, your music
 folders and how much disk space prepared tracks may use.
 
@@ -156,7 +167,6 @@ the decks, the last messages and every move of the set, so it can be played back
 
 - The Stack in replays: a replayed set does not bring back the loops of the stack
 - Ready-made layouts for particular controller models, and controllers that use HID instead of MIDI
-- Importing cues and playlists from other DJ apps and from Apple Music
 
 ## Download
 

@@ -162,6 +162,53 @@ pub enum PadSoundMode {
     Loop,
 }
 
+/// What a pair of outputs of the audio device plays; see `Player::set_outputs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OutputRoute {
+    Off,
+    Mix,
+    Phones,
+    Deck { deck: u8 },
+    Extras,
+}
+
+impl From<OutputRoute> for tsjoen_core::Route {
+    fn from(r: OutputRoute) -> Self {
+        match r {
+            OutputRoute::Off => Self::Off,
+            OutputRoute::Mix => Self::Mix,
+            OutputRoute::Phones => Self::Phones,
+            OutputRoute::Deck { deck } => Self::Deck(deck),
+            OutputRoute::Extras => Self::Extras,
+        }
+    }
+}
+
+/// What can wait for the next phrase; see `Player::queue`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum WaitingAction {
+    Play { deck: u8 },
+    HotCue { deck: u8, index: u8 },
+    Loop { deck: u8, beats: Option<f64> },
+    BeatJump { deck: u8, beats: f64 },
+    Stems { deck: u8, music: f32, voice: f32 },
+    DrumsBass { deck: u8, drums: f32, bass: f32 },
+}
+
+impl From<WaitingAction> for tsjoen_core::Queued {
+    fn from(a: WaitingAction) -> Self {
+        use WaitingAction as W;
+        match a {
+            W::Play { deck } => Self::Play { deck },
+            W::HotCue { deck, index } => Self::HotCue { deck, index },
+            W::Loop { deck, beats } => Self::Loop { deck, beats },
+            W::BeatJump { deck, beats } => Self::BeatJump { deck, beats },
+            W::Stems { deck, music, voice } => Self::Stems { deck, music, voice },
+            W::DrumsBass { deck, drums, bass } => Self::DrumsBass { deck, drums, bass },
+        }
+    }
+}
+
 /// Things a record can do by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RecordMotion {
@@ -402,6 +449,29 @@ impl Player {
 
     pub fn beat_jump(&self, deck: u8, beats: f64) {
         self.send(C::BeatJump { deck, beats });
+    }
+
+    /// Does `action` once deck `watch` plays beat `beat` of its grid; `id` calls it off.
+    pub fn queue(&self, id: u32, watch: u8, beat: f64, action: WaitingAction) {
+        self.send(C::Queue { id, watch, beat, action: action.into() });
+    }
+
+    pub fn unqueue(&self, id: u32) {
+        self.send(C::Unqueue { id });
+    }
+
+    /// What each pair of outputs of the device plays, from outputs 1–2 on; pairs not given play
+    /// nothing. An empty list is the app mixing: the mix on 1–2, the headphones on 3–4.
+    pub fn set_outputs(&self, routes: Vec<OutputRoute>) {
+        let mut all = if routes.is_empty() {
+            tsjoen_core::Route::USUAL
+        } else {
+            [tsjoen_core::Route::Off; tsjoen_core::OUTPUT_PAIRS]
+        };
+        for (to, from) in all.iter_mut().zip(routes) {
+            *to = from.into();
+        }
+        self.send(C::Outputs { routes: all });
     }
 
     pub fn hot_cue(&self, deck: u8, slot: u8) {

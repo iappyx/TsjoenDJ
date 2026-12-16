@@ -134,9 +134,9 @@ struct CompactDeckView: View {
                 hint: "Cue: when stopped, sets the start spot; hold to play from it. While playing, goes back to it\(keys.cue).", press: { deck.cue(true) }, release: { deck.cue(false) }).frame(width: 44)
             LitButton(deck.pauses ? "Pause" : "Play", icon: deck.pauses ? "pause.fill" : "play.fill", on: deck.isPlaying || deck.playsWhenReady, tint: deck.ink.accent, height: 34,
                 hint: deck.pauses ? "Pause\(keys.play)" : deck.isPreparing ? "Play as soon as the track is ready\(keys.play)" : "Play\(keys.play)",
-                press: { deck.togglePlay() }
+                press: { deck.press(.play) { deck.togglePlay() } }
             ).frame(width: 44)
-            LitButton("Sync to the leading deck", text: "SYNC", on: deck.isSynced, tint: deck.ink.accent, height: 34, hint: syncHint(deck, keys), press: { deck.toggleSync() }).frame(width: 50)
+            LitButton("Sync to the leading deck", text: "SYNC", on: deck.isSynced, tint: deck.ink.accent, height: 34, hint: syncHint(deck, keys), press: { deck.pressSync(phrases: NSEvent.modifierFlags.contains(.shift)) }).frame(width: 50)
             Knob(
                 "", value: $deck.tempo, in: (1 - deck.tempoRange)...(1 + deck.tempoRange), neutral: 1, tint: deck.ink.accent, size: 34,
                 hint: deck.isSynced && !deck.isLeader
@@ -188,13 +188,20 @@ struct CompactDeckView: View {
             let beats = [-16.0, -4, 4, 16][i]
             Pad(
                 "Jump \(Int(beats)) beats", title: "\(beats > 0 ? "+" : "−")\(Int(abs(beats)))", tint: deck.ink.accent,
-                hint: deck.scene.beats == nil ? Pads.needsGrid : Pads.jumpHint(beats), press: { deck.jump(beats) })
+                hint: deck.scene.beats == nil ? Pads.needsGrid : Pads.jumpHint(beats), press: { deck.press(beats < 0 ? .jumpBack : .jumpForward) { deck.jump(beats) } })
                 .disabled(deck.scene.beats == nil)
         default:
             let cue = deck.hotCues[i]
-            Pad(cue == nil ? "Set hot cue \(i + 1)" : "Hot cue \(i + 1)", title: "\(i + 1)", subtitle: deck.hotLoops[i].map { "loop \(Pads.beatsText($0))" }, filled: cue != nil, tint: CueInk.colors[i],
-                hint: Pads.cueHint(i, model: model, deck: deck), press: { deck.hotCue(i, quantize: model.quantize, library: model.library) })
-                .contextMenu { if cue != nil { Button("Delete Cue \(i + 1)", role: .destructive) { deck.setHotCue(i, nil, library: model.library) } } }
+            let section = cue == nil ? deck.sectionCues[i] : nil
+            Pad(cue == nil && section == nil ? "Set hot cue \(i + 1)" : "Hot cue \(i + 1)", title: "\(i + 1)",
+                subtitle: section?.title ?? deck.hotLoops[i].map { "loop \(Pads.beatsText($0))" }, filled: cue != nil, dashed: section != nil, tint: CueInk.colors[i],
+                hint: section.map { "\($0.title): a cue at the start of this part, for now. Right-click to keep it." } ?? Pads.cueHint(i, model: model, deck: deck),
+                press: { deck.press(.cue(i)) { deck.hotCue(i, quantize: model.quantize, library: model.library) } })
+                .waits(deck.waiting[.cue(i)])
+                .contextMenu {
+                    if cue != nil { Button("Delete Cue \(i + 1)", role: .destructive) { deck.setHotCue(i, nil, library: model.library) } }
+                    if section != nil { Button("Keep This Cue") { deck.keepSectionCue(i, library: model.library) } }
+                }
         }
     }
 }

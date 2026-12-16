@@ -18,7 +18,7 @@ extension AppModel {
             let keys: [String?] = !hasKeys(deck) ? [nil, nil, nil] : deck.index % 2 == 0 ? ["W", "E", "R"] : ["O", "P", "U"]
             list += [
                 Action(id: "\(deck.pauses ? "Pause" : "Play") Deck \(n)", icon: "playpause.fill", keys: keys[0]) { deck.togglePlay() },
-                Action(id: "\(deck.isSynced ? "Stop Syncing" : "Sync") Deck \(n)", icon: "link", keys: keys[1]) { deck.toggleSync() },
+                Action(id: "\(deck.isSynced ? "Stop Syncing" : "Sync") Deck \(n)", icon: "link", keys: keys[1]) { deck.pressSync() },
                 Action(id: "\(deck.isLooping ? "Exit Loop" : "Loop 4 Beats") on Deck \(n)", icon: "repeat", keys: keys[2]) { deck.toggleLoop() },
                 Action(id: "Turn Keylock \(deck.keylock ? "Off" : "On") for Deck \(n)", icon: "lock.fill") { deck.keylock.toggle() },
                 Action(id: "\(deck.pfl ? "Stop Cueing" : "Cue") Deck \(n) in Headphones", icon: "headphones") { deck.pfl.toggle() },

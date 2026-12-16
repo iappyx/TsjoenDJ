@@ -5,7 +5,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use tsjoen_engine::{Engine, OutputFrame};
+use tsjoen_core::Route;
+use tsjoen_engine::{Engine, OutputFrame, TAPS};
 use tsjoen_ipc::shm::SharedSnapshot;
 
 /// Largest device buffer, in frames.
@@ -71,6 +72,8 @@ pub struct Renderer {
     mic_old: Producer<BridgeReader>,
     mic_buffer: Box<[[f32; 2]]>,
     buffer: Box<[OutputFrame]>,
+    /// The decks and the extras of the same frames, while outputs play them on their own.
+    taps: Box<[[[f32; 2]; TAPS]]>,
     frames: usize,
     load: f64,
     ticks_per_second: f64,
@@ -102,6 +105,7 @@ impl Renderer {
             recorder,
             shared,
             buffer: vec![[0.0; 4]; MAX_FRAMES].into_boxed_slice(),
+            taps: vec![[[0.0; 2]; TAPS]; MAX_FRAMES].into_boxed_slice(),
             frames: 0,
             load: 0.0,
             ticks_per_second: crate::ffi::ticks_per_second(),
@@ -134,7 +138,10 @@ impl Renderer {
             let input = &mut self.mic_buffer[..self.frames];
             mic.read(input, heard_at as f64 / self.ticks_per_second);
             self.engine.set_input_delay(mic.delay());
-            self.engine.process_with_input(out, input);
+            self.engine.push_input(input);
+        }
+        if self.engine.uses_taps() {
+            self.engine.process_with_taps(out, &mut self.taps[..self.frames]);
         } else {
             self.engine.process(out);
         }
@@ -182,6 +189,11 @@ impl Renderer {
     }
 
     pub(crate) fn write(&self, out: &mut [f32], channels: usize, first: usize, device_channels: usize) {
+        // A device of one pair, such as the one the music moved to when the other went away,
+        // gets the mix: never a single deck for the audience.
+        if *self.engine.routes() != Route::USUAL && device_channels >= 4 {
+            return self.write_routed(out, channels, first);
+        }
         let headphones_only = self.engine.split_cue() && device_channels < 4 && self.phones.is_none();
         let frames = &self.buffer[..self.frames];
         for (o, f) in out.chunks_exact_mut(channels.max(1)).zip(frames) {
@@ -195,4 +207,28 @@ impl Renderer {
             }
         }
     }
+
+    /// Each pair of device outputs plays what its route says: for a mixer outside the app.
+    fn write_routed(&self, out: &mut [f32], channels: usize, first: usize) {
+        let routes = self.engine.routes();
+        let frames = self.buffer[..self.frames].iter().zip(&self.taps[..self.frames]);
+        for (o, (f, t)) in out.chunks_exact_mut(channels.max(1)).zip(frames) {
+            for (i, v) in o.iter_mut().enumerate() {
+                let c = first + i;
+                let side = c % 2;
+                *v = match routes.get(c / 2).copied().unwrap_or_default() {
+                    Route::Off => 0.0,
+                    Route::Mix => f[side],
+                    Route::Phones => f[2 + side],
+                    Route::Deck(d) => t.get(usize::from(d)).map_or(0.0, |x| x[side]),
+                    Route::Extras => t[TAPS - 1][side],
+                };
+            }
+        }
+    }
+}
+
+#[cfg(all(test, tsjoen_tests))]
+mod tests {
+    include!("render/tests.rs");
 }

@@ -36,6 +36,22 @@ pub type OutputFrame = [f32; 4];
 /// through the stack, so the change is never a jump.
 const GLIDE_SECONDS: f32 = 1.5;
 
+/// What a mixer outside the app gets, per frame: the decks, then the extras (stack, sampler,
+/// microphone).
+pub const TAPS: usize = DECKS + 1;
+
+/// Actions that can wait for a beat at once.
+const WAITING: usize = 16;
+
+/// An action waiting for beat `beat` of deck `watch`.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    id: u32,
+    watch: usize,
+    beat: f64,
+    action: tsjoen_core::Queued,
+}
+
 /// True-peak ceiling of the master: -1 dBTP.
 const CEILING: f32 = 0.891_25;
 
@@ -234,6 +250,12 @@ pub struct Engine {
     crossfade: f32,
     /// Stack: the crossfader runs from A through the stack to B.
     three_way: bool,
+    /// Actions waiting for a beat of a deck: the next phrase.
+    waiting: [Option<Waiting>; WAITING],
+    /// What each pair of device outputs plays.
+    routes: [tsjoen_core::Route; tsjoen_core::OUTPUT_PAIRS],
+    /// The decks and the extras of the current block, for a mixer outside the app.
+    taps: [[Frame; TAPS]; QUANTUM],
     /// Stack: after the crossfader changed between running through the stack and not, the decks
     /// glide from these sides to the new ones; `glide` runs from 1 down to 0, by `glide_step` a frame.
     glide_from: [f32; 2],
@@ -287,6 +309,9 @@ impl Engine {
             stack: Stack::new(sr),
             crossfade: 0.5,
             three_way: false,
+            waiting: [None; WAITING],
+            routes: tsjoen_core::Route::USUAL,
+            taps: [[[0.0; 2]; TAPS]; QUANTUM],
             glide_from: [1.0; 2],
             glide: 0.0,
             glide_step: 1.0 / (GLIDE_SECONDS * sr),
@@ -334,13 +359,18 @@ impl Engine {
 
     /// Like `process`, with the microphone frames that arrived for these frames. Real-time safe.
     pub fn process_with_input(&mut self, out: &mut [OutputFrame], input: &[Frame]) {
+        self.push_input(input);
+        self.process(out);
+    }
+
+    /// Microphone frames for the next `process` calls. Real-time safe.
+    pub fn push_input(&mut self, input: &[Frame]) {
         for f in input {
             if self.input_written - self.input_read < INPUT {
                 self.input[self.input_written % INPUT] = *f;
                 self.input_written += 1;
             }
         }
-        self.process(out);
     }
 
     /// Fills `out` with the next frames. Real-time safe.
@@ -353,6 +383,30 @@ impl Engine {
             *o = self.block[self.block_at];
             self.block_at += 1;
         }
+    }
+
+    /// Like `process`, and fills `taps` with the decks and the extras of the same frames, for a
+    /// mixer outside the app. Real-time safe.
+    pub fn process_with_taps(&mut self, out: &mut [OutputFrame], taps: &mut [[Frame; TAPS]]) {
+        for (o, t) in out.iter_mut().zip(taps.iter_mut()) {
+            if self.block_at == QUANTUM {
+                self.render();
+                self.block_at = 0;
+            }
+            *o = self.block[self.block_at];
+            *t = self.taps[self.block_at];
+            self.block_at += 1;
+        }
+    }
+
+    /// What each pair of device outputs plays.
+    pub fn routes(&self) -> &[tsjoen_core::Route; tsjoen_core::OUTPUT_PAIRS] {
+        &self.routes
+    }
+
+    /// Whether a pair of outputs plays a deck or the extras on its own.
+    pub fn uses_taps(&self) -> bool {
+        self.routes.iter().any(|r| matches!(r, tsjoen_core::Route::Deck(_) | tsjoen_core::Route::Extras))
     }
 
     fn discard(&mut self, garbage: Garbage) {
@@ -459,6 +513,11 @@ impl Engine {
             C::Sample { slot, pressed } => self.sampler.trigger(*slot, *pressed),
             C::StopSamples => self.sampler.stop_all(),
             C::SamplerLevel { level } => self.sampler.set_level(*level),
+            C::Queue { id, watch, beat, action } => self.queue(*id, *watch, *beat, *action),
+            C::Outputs { routes } => self.routes = *routes,
+            C::Unqueue { id } => {
+                self.waiting.iter_mut().filter(|w| w.is_some_and(|w| w.id == *id)).for_each(|w| *w = None);
+            }
             C::Stack { action } => self.stack_action(action), // Stack.
             C::Fx { unit, slot, settings } => self.set_fx(*unit, *slot, settings),
             C::Mic { settings } => self.mic.set(*settings),
@@ -489,6 +548,41 @@ impl Engine {
         } else {
             self.crossfader[0].set((2.0 * (1.0 - x)).min(1.0));
             self.crossfader[1].set((2.0 * x).min(1.0));
+        }
+    }
+
+    /// Keeps `action` until deck `watch` plays beat `beat`. A full list drops the oldest wish
+    /// rather than the newest. The same `id` again replaces what it waited for.
+    fn queue(&mut self, id: u32, watch: tsjoen_core::DeckId, beat: f64, action: tsjoen_core::Queued) {
+        let watch = usize::from(watch);
+        if watch >= DECKS || !beat.is_finite() || action.command().deck().is_none_or(|d| usize::from(d) >= DECKS) {
+            return;
+        }
+        let wish = Some(Waiting { id, watch, beat, action });
+        let slot = self
+            .waiting
+            .iter()
+            .position(|w| w.is_some_and(|w| w.id == id))
+            .or_else(|| self.waiting.iter().position(Option::is_none));
+        if let Some(i) = slot {
+            self.waiting[i] = wish;
+        } else {
+            self.waiting.rotate_left(1);
+            self.waiting[WAITING - 1] = wish;
+        }
+    }
+
+    /// Does what waited for a beat that comes within half a quantum, so it lands on that beat
+    /// to within 0.7 ms either way.
+    fn run_waiting(&mut self) {
+        for i in 0..WAITING {
+            let Some(w) = self.waiting[i] else { continue };
+            let Some(now) = self.decks[w.watch].as_leader() else { continue };
+            let half = now.bpm / 60.0 * (QUANTUM as f64 / 2.0) / f64::from(self.sample_rate);
+            if now.beat + half >= w.beat {
+                self.waiting[i] = None;
+                self.deck_command(&w.action.command());
+            }
         }
     }
 
@@ -607,6 +701,7 @@ impl Engine {
                 self.drop_message(body);
             }
         }
+        self.run_waiting();
         self.pick_leader();
         for i in 0..DECKS {
             let leader = self.leader_for(i);
@@ -653,6 +748,15 @@ impl Engine {
         while let Some(old) = self.stack.take_done() {
             self.discard(Garbage::Layer(old));
         }
+        // So far the main bus holds the sampler and the stack: the extras, for a mixer outside.
+        for (t, m) in self.taps.iter_mut().zip(&main) {
+            t[DECKS] = *m;
+        }
+        for (f, t) in self.taps.iter_mut().enumerate() {
+            for (d, deck) in self.decks.iter().enumerate() {
+                t[d] = deck.dry()[f];
+            }
+        }
         for f in 0..QUANTUM {
             let sides = [self.crossfader[0].tick(), self.crossfader[1].tick()].map(|v| v * (1.0 - self.glide));
             let sides = [sides[0] + self.glide_from[0] * self.glide, sides[1] + self.glide_from[1] * self.glide];
@@ -680,6 +784,8 @@ impl Engine {
             // The voice goes over the music, which makes room for it while it speaks.
             let (voice, duck) = self.mic.tick(mic[f], beat);
             main[f] = [main[f][0] * duck + voice[0], main[f][1] * duck + voice[1]];
+            let extras = &mut self.taps[f][DECKS];
+            *extras = [extras[0] + voice[0], extras[1] + voice[1]];
         }
 
         self.beat += QUANTUM as f64 / self.beat_frames;

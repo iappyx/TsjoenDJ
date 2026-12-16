@@ -105,6 +105,26 @@ final class MIDIHub {
         MIDISendEventList(output, destination, &list)
     }
 
+    /// MIDI outputs of this Mac, by name: where a MIDI clock can go.
+    func outputNames() -> [String] {
+        (0..<MIDIGetNumberOfDestinations()).map { Self.name(of: MIDIGetDestination($0)) }
+    }
+
+    /// Sends MIDI 1.0 system real-time bytes (clock, start, stop) at `time` (host time; 0 for now)
+    /// to the outputs named, or to every output with `nil`.
+    func sendRealTime(_ bytes: [UInt8], at time: MIDITimeStamp, to names: Set<String>?) {
+        var list = MIDIEventList()
+        var packet = MIDIEventListInit(&list, ._1_0)
+        for byte in bytes {
+            var word = UInt32(0x1000_0000) | UInt32(byte) << 16
+            packet = MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, packet, time, 1, &word)
+        }
+        for i in 0..<MIDIGetNumberOfDestinations() {
+            let d = MIDIGetDestination(i)
+            if names?.contains(Self.name(of: d)) ?? true { MIDISendEventList(output, d, &list) }
+        }
+    }
+
     /// The output that belongs to a controller: in the same entity, or else with the same name.
     private func destination(for device: String) -> MIDIEndpointRef? {
         for i in 0..<MIDIGetNumberOfDestinations() {

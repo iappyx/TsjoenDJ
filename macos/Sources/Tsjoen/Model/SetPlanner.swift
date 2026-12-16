@@ -97,9 +97,9 @@ final class SetPlan {
 
     func remove(_ id: Int64) {
         guard let crate else { return }
-        do { try model.library?.removeFromCrate(id: crate, track: id) } catch {
-            return model.tell("Taking the track out of the set did not work. \(error.plain)", "exclamationmark.triangle.fill", problem: true)
-        }
+        let library = model.library
+        guard model.browser.changeCrate(crate, "Taking the track out of the set", undo: "Remove from Set", { try library?.removeFromCrate(id: crate, track: id) })
+        else { return }
         model.browser.reload()
         reload()
     }
@@ -109,9 +109,8 @@ final class SetPlan {
         // The blocks move at once; the judging follows.
         let known = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if ids.allSatisfy({ known[$0] != nil }) { withAnimation(Motion.move) { tracks = ids.compactMap { known[$0] } } }
-        do { try model.library?.setCrateOrder(id: crate, tracks: ids) } catch {
-            model.tell("The new order of the set could not be saved. \(error.plain)", "exclamationmark.triangle.fill", problem: true)
-        }
+        let library = model.library
+        model.browser.changeCrate(crate, "Saving the new order of the set", undo: "Order of the Set") { try library?.setCrateOrder(id: crate, tracks: ids) }
         model.browser.reload()
         reload()
     }

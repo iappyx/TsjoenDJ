@@ -5,6 +5,7 @@ import TsjoenCore
 @MainActor @Observable
 final class Browser {
     @ObservationIgnored var library: Library?
+    @ObservationIgnored let edits = Edits()
     private(set) var tracks: [Track] = []
     private(set) var crates: [Crate] = []
     private(set) var sets: [PlayedSet] = []
@@ -223,24 +224,58 @@ final class Browser {
 
     // MARK: What the DJ knows
 
-    func rate(_ tracks: [Int64], _ stars: UInt8) {
-        attempt("Rating") { try library?.setRating(tracks: tracks, rating: stars) }
-        changed(tracks)
+    func rate(_ tracks: [Int64], _ stars: UInt8) { rate(Dictionary(tracks.map { ($0, stars) }, uniquingKeysWith: { a, _ in a })) }
+
+    /// Each track its own rating; Undo puts back the ones they had.
+    private func rate(_ ratings: [Int64: UInt8]) {
+        let before = known(ratings.keys) { $0.rating }
+        for (stars, group) in Dictionary(grouping: ratings.keys, by: { ratings[$0] ?? 0 }) {
+            attempt("Rating") { try library?.setRating(tracks: group, rating: stars) }
+        }
+        edits.record("Rating") { [weak self] in self?.rate(before) }
+        changed(Array(ratings.keys))
     }
 
-    func color(_ tracks: [Int64], _ color: UInt8) {
-        attempt("Colour") { try library?.setColor(tracks: tracks, color: color) }
-        changed(tracks)
+    func color(_ tracks: [Int64], _ color: UInt8) { self.color(Dictionary(tracks.map { ($0, color) }, uniquingKeysWith: { a, _ in a })) }
+
+    private func color(_ colors: [Int64: UInt8]) {
+        let before = known(colors.keys) { $0.color }
+        for (color, group) in Dictionary(grouping: colors.keys, by: { colors[$0] ?? 0 }) {
+            attempt("Colour") { try library?.setColor(tracks: group, color: color) }
+        }
+        edits.record("Colour") { [weak self] in self?.color(before) }
+        changed(Array(colors.keys))
     }
 
     func setTags(_ track: Int64, _ tags: [String]) {
+        let before = known([track]) { $0.tags }[track]
         attempt("Saving the tags") { try library?.setTags(track: track, tags: tags) }
+        if let before { edits.record("Tags") { [weak self] in self?.setTags(track, before) } }
         changed([track])
     }
 
     func setComment(_ track: Int64, _ text: String) {
+        let before = known([track]) { $0.comment }[track]
         attempt("Saving the comment") { try library?.setComment(track: track, comment: text) }
+        if let before { edits.record("Comment") { [weak self] in self?.setComment(track, before) } }
         changed([track])
+    }
+
+    /// Takes back a rating that was not meant, such as the first click of a double click.
+    func undoRating(of track: Int64, back stars: UInt8) {
+        if edits.undoName == "Rating" {
+            edits.undo()
+        } else {
+            attempt("Rating") { try library?.setRating(tracks: [track], rating: stars) }
+            changed([track])
+        }
+    }
+
+    /// What the library holds now for these tracks, for Undo.
+    private func known<T>(_ ids: some Sequence<Int64>, _ value: (Track) -> T) -> [Int64: T] {
+        var found: [Int64: T] = [:]
+        for id in ids { if let t = try? library?.track(id: id) { found[id] = value(t) } }
+        return found
     }
 
     /// The DJ looked at the cues of a track whose file changed.
@@ -288,9 +323,20 @@ final class Browser {
     }
 
     func deleteSmartCrate(_ id: Int64) {
+        let gone = smartCrates.first { $0.id == id }
         guard attempt("Deleting the smart crate", { try library?.deleteSmartCrate(id: id) }) else { return }
         if source == .smart(id) { show(.all) }
         reload()
+        guard let gone else { return }
+        edits.record("Delete Smart Crate") { [weak self] in
+            guard let self, let library else { return }
+            var made: Int64?
+            guard attempt("Bringing the smart crate back", { made = try library.createSmartCrate(name: gone.name, query: gone.query) }),
+                let back = made
+            else { return }
+            reload()
+            edits.record("Delete Smart Crate") { [weak self] in self?.deleteSmartCrate(back) }
+        }
     }
 
     /// Makes a crate and shows it; returns its id.
@@ -304,10 +350,51 @@ final class Browser {
     }
 
     func deleteCrate(_ id: Int64) {
+        let name = crates.first { $0.id == id }?.name
+        let held = tracks(of: id)
         guard attempt("Deleting the crate", { try library?.deleteCrate(id: id) }) else { return }
         if crate == id { show(.all) }
         reload()
+        guard let name, let held else { return }
+        edits.record("Delete Crate") { [weak self] in
+            guard let self, let library else { return }
+            var made: Int64?
+            guard attempt("Bringing the crate back", { made = try library.createCrate(name: name) }), let back = made else { return }
+            attempt("Bringing the crate back") { try library.setCrateOrder(id: back, tracks: held) }
+            reload()
+            edits.record("Delete Crate") { [weak self] in self?.deleteCrate(back) }
+        }
     }
+
+    /// The tracks of a crate in its order, or nil when the library cannot say.
+    func tracks(of crate: Int64) -> [Int64]? {
+        (try? library?.search(text: "", sort: .manual, descending: false, crateId: crate, limit: .max))?.map(\.id)
+    }
+
+    /// Changes what a crate holds or its order; Undo puts back the tracks it held, in their order.
+    /// `what` says in words what failed, `undo` names it in the Edit menu.
+    @discardableResult
+    func changeCrate(_ crate: Int64, _ what: String, undo: String, _ change: () throws -> Void) -> Bool {
+        let held = tracks(of: crate)
+        guard attempt(what, change) else { return false }
+        if let held { edits.record(undo) { [weak self] in self?.restoreCrate(crate, held, undo) } }
+        return true
+    }
+
+    private func restoreCrate(_ crate: Int64, _ held: [Int64], _ undo: String) {
+        let extra = (tracks(of: crate) ?? []).filter { !held.contains($0) }
+        let put = changeCrate(crate, "Undoing", undo: undo) {
+            // Setting the order keeps tracks it leaves out, so those go first.
+            for t in extra { try library?.removeFromCrate(id: crate, track: t) }
+            try library?.setCrateOrder(id: crate, tracks: held)
+        }
+        guard put else { return }
+        reload()
+        onCrateRestored?(crate)
+    }
+
+    /// The set planner shows a crate too, and follows an undone change of it.
+    @ObservationIgnored var onCrateRestored: ((Int64) -> Void)?
 
     func deleteSet(_ id: Int64) {
         guard attempt("Deleting the set", { try library?.deleteSet(id: id) }) else { return }
@@ -319,13 +406,13 @@ final class Browser {
 
     func add(_ tracks: [Int64], to crate: Int64) {
         guard !tracks.isEmpty else { return }
-        attempt("Adding to the crate") { try library?.addToCrate(id: crate, tracks: tracks) }
+        changeCrate(crate, "Adding to the crate", undo: "Add to Crate") { try library?.addToCrate(id: crate, tracks: tracks) }
         reload()
     }
 
     func remove(_ track: Int64) {
         guard let crate else { return }
-        attempt("Taking it out of the crate") { try library?.removeFromCrate(id: crate, track: track) }
+        changeCrate(crate, "Taking it out of the crate", undo: "Remove from Crate") { try library?.removeFromCrate(id: crate, track: track) }
         reload()
     }
 }

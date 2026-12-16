@@ -18,6 +18,16 @@ final class Preferences {
     var analyzes: Bool { didSet { store?.set(analyzes, forKey: "analyzes") } }
     var quantize: Bool { didSet { store?.set(quantize, forKey: "quantize") } }
     var splitCue: Bool { didSet { store?.set(splitCue, forKey: "splitCue") } }
+    /// The bar of its phrase each deck is at, shown next to the countdown.
+    var phraseMeter: Bool { didSet { store?.set(phraseMeter, forKey: "phraseMeter") } }
+    /// Sync also lines up the phrases, as ⇧ with Sync always does.
+    var syncsPhrases: Bool { didSet { store?.set(syncsPhrases, forKey: "syncsPhrases") } }
+    /// Empty pads get cues at the sections of a track, for as long as it is on the deck.
+    var placesCues: Bool { didSet { store?.set(placesCues, forKey: "placesCues") } }
+    /// MIDI clock out, to the output named (every output when empty), later by `clockDelay` ms.
+    var sendsClock: Bool { didSet { store?.set(sendsClock, forKey: "sendsClock") } }
+    var clockOutput: String { didSet { store?.set(clockOutput, forKey: "clockOutput") } }
+    var clockDelay: Double { didSet { store?.set(clockDelay, forKey: "clockDelay") } }
     /// Room for decoded tracks, in gigabytes.
     var cacheSize: Int { didSet { store?.set(cacheSize, forKey: "cacheSize") } }
     /// `nil` for the usual folder in Music.
@@ -37,6 +47,12 @@ final class Preferences {
         analyzes = on("analyzes", true)
         quantize = on("quantize", true)
         splitCue = on("splitCue", false)
+        phraseMeter = on("phraseMeter", true)
+        syncsPhrases = on("syncsPhrases", false)
+        placesCues = on("placesCues", false)
+        sendsClock = on("sendsClock", false)
+        clockOutput = store?.string(forKey: "clockOutput") ?? ""
+        clockDelay = store?.double(forKey: "clockDelay") ?? 0
         let size = store?.integer(forKey: "cacheSize") ?? 0
         cacheSize = Self.cacheSizes.contains(size) ? size : 10
         recordings = store?.string(forKey: "recordings").map { URL(fileURLWithPath: $0, isDirectory: true) }

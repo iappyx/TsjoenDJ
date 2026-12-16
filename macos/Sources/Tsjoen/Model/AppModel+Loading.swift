@@ -12,6 +12,7 @@ extension AppModel {
     var freeDeck: Deck { decks.first { !$0.isLoaded && !$0.isPreparing } ?? decks.first { !$0.isPlaying } ?? decks[1] }
 
     func load(_ track: Track, on deck: Deck) {
+        cancelWaits(of: deck)
         guard let library else { return }
         if deck.isPlaying {
             tell("Deck \(deck.ink.letter) is playing. Stop it before loading another track.", "hand.raised.fill")
@@ -61,7 +62,7 @@ extension AppModel {
             dropUnusedJobs()
             // Hot cues set while the track was on its way are in the deck's details by now.
             let latest = deck.track?.id == track.id ? deck.details ?? details : details
-            player?.load(deck: UInt8(deck.index), trackId: track.id, pcm: pcm.path, details: latest, start: start)
+            player?.load(deck: UInt8(deck.index), trackId: track.id, pcm: pcm.path, details: deck.forEngine(latest), start: start)
             deck.isPreparing = false
             // Play pressed while the track was on its way.
             if deck.track?.id == track.id, deck.playsWhenReady {

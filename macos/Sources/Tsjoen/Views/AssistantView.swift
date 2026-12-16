@@ -88,13 +88,23 @@ struct AssistantView: View {
 struct MixControls: View {
     @Bindable var assistant: Assistant
     @Bindable var mixer: Mixer
+    /// A mixer outside the app mixes: the Mix button and Automix move faders it does not hear.
+    let outside: Bool
 
     init(model: AppModel) {
         assistant = model.assistant
         mixer = model.mixer
+        outside = model.mixesOutside
     }
 
     var body: some View {
+        controls
+            .disabled(outside)
+            .opacity(outside ? 0.35 : 1)
+            .hint(outside ? "The Mix button and Automix rest while a mixer outside the app mixes (Settings ▸ Audio ▸ Mixer)." : nil)
+    }
+
+    private var controls: some View {
         HStack(spacing: 8) {
             mixButton
             PressButton(

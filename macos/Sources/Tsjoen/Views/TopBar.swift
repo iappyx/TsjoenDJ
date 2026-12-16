@@ -69,6 +69,19 @@ struct TopBar: View {
                     .placed("Sampler")
                     .accessibilityAddTraits(samplerShown ? .isSelected : [])
 
+                    if model.preferences.sendsClock {
+                        let clock = model.midiClock
+                        Button { model.pressClock(now: NSEvent.modifierFlags.contains(.shift)) } label: {
+                            title(clock.startsAt != nil ? "Clock…" : "Clock", "timer", compact)
+                                .foregroundStyle(clock.isRunning ? Ink.text : clock.startsAt != nil ? Ink.warning : Ink.faint)
+                        }
+                        .hint(clock.isRunning ? "The gear on the MIDI clock plays. Click to stop it."
+                            : clock.startsAt != nil ? "The gear starts on the next phrase. Click to call it off."
+                            : "Start the gear on the MIDI clock on the next phrase of the leading deck; ⇧-click to start it at once.")
+                        .placed("Clock")
+                        .accessibilityAddTraits(clock.isRunning ? .isSelected : [])
+                    }
+
                     Button { model.quantize.toggle() } label: {
                         title("Quantize", "metronome", compact)
                             .foregroundStyle(model.quantize ? Ink.text : Ink.faint)

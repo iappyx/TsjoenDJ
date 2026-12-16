@@ -157,16 +157,20 @@ struct StemButtons: View {
         if deck.isLoaded {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    button("Voice", "music.mic", on: deck.voice, level: deck.voiceLevel, ready: ready, off: voiceHint, hint: deck.voice ? "Voice on. Click to mute the singing and keep the music\(keys.voice)." : "Voice off. Click to bring the singing back\(keys.voice).") { deck.toggleVoice() }
-                    button("Music", "pianokeys", on: deck.music, level: deck.musicLevel, ready: ready, off: voiceHint, hint: deck.music ? "Music on. Click to mute everything but the separated parts." : "Music off. Click to bring the music back.") { deck.toggleMusic() }
+                    button("Voice", "music.mic", on: deck.voice, level: deck.voiceLevel, ready: ready, off: voiceHint, hint: deck.voice ? "Voice on. Click to mute the singing and keep the music\(keys.voice)." : "Voice off. Click to bring the singing back\(keys.voice).") { deck.press(.voice) { deck.toggleVoice() } }
+                    .waits(deck.waiting[.voice])
+                    button("Music", "pianokeys", on: deck.music, level: deck.musicLevel, ready: ready, off: voiceHint, hint: deck.music ? "Music on. Click to mute everything but the separated parts." : "Music off. Click to bring the music back.") { deck.press(.music) { deck.toggleMusic() } }
+                    .waits(deck.waiting[.music])
                 }
                 .disabled(!ready)
                 .opacity(ready ? 1 : 0.4)
                 .overlay { if deck.isSeparating, !deck.hasVoice { ProgressView().controlSize(.mini) } }
                 .hint(ready ? nil : voiceHint)
                 HStack(spacing: 4) {
-                    button("Drums", "metronome", on: deck.drums, level: deck.drumsLevel, ready: rhythm, off: rhythmHint, hint: deck.drums ? "Drums on. Click to mute the drums." : "Drums off. Click to bring the drums back.") { press { deck.toggleDrums() } }
-                    button("Bass", "guitars", on: deck.bass, level: deck.bassLevel, ready: rhythm, off: rhythmHint, hint: deck.bass ? "Bass on. Click to mute the bass." : "Bass off. Click to bring the bass back.") { press { deck.toggleBass() } }
+                    button("Drums", "metronome", on: deck.drums, level: deck.drumsLevel, ready: rhythm, off: rhythmHint, hint: deck.drums ? "Drums on. Click to mute the drums." : "Drums off. Click to bring the drums back.") { press { deck.press(.drums) { deck.toggleDrums() } } }
+                    .waits(deck.waiting[.drums])
+                    button("Bass", "guitars", on: deck.bass, level: deck.bassLevel, ready: rhythm, off: rhythmHint, hint: deck.bass ? "Bass on. Click to mute the bass." : "Bass off. Click to bring the bass back.") { press { deck.press(.bass) { deck.toggleBass() } } }
+                    .waits(deck.waiting[.bass])
                 }
                 .disabled(drumsBass.isReady && !rhythm)
                 .opacity(rhythm ? 1 : 0.4)
@@ -433,12 +437,13 @@ struct Transport: View {
                 round(
                     deck.pauses ? "Pause" : "Play",
                     hint: deck.pauses ? "Pause\(keys.play)" : deck.isPreparing ? "Play as soon as the track is ready\(keys.play)" : "Play\(keys.play)",
-                    tint: deck.ink.accent, on: deck.isPlaying || deck.playsWhenReady, press: { deck.togglePlay() }) {
+                    tint: deck.ink.accent, on: deck.isPlaying || deck.playsWhenReady, press: { deck.press(.play) { deck.togglePlay() } }) {
                     Image(systemName: deck.pauses ? "pause.fill" : "play.fill").font(.system(size: 19, weight: .bold))
                         .contentTransition(.symbolEffect(.replace))
                 }
+                .waits(deck.waiting[.play])
                 VStack(spacing: 6) {
-                    LitButton("Sync to the other deck", text: "SYNC", on: deck.isSynced, tint: deck.ink.accent, height: 25, hint: syncHint(deck, keys), press: { deck.toggleSync() })
+                    LitButton("Sync to the other deck", text: "SYNC", on: deck.isSynced, tint: deck.ink.accent, height: 25, hint: syncHint(deck, keys), press: { deck.pressSync(phrases: NSEvent.modifierFlags.contains(.shift)) })
                     HStack(spacing: 4) {
                         LitButton(
                             "Nudge back", icon: "minus", tint: deck.ink.accent, height: 21,
@@ -573,7 +578,7 @@ struct Pads: View {
                         moveLoop(-beats)
                         moveLoop(beats)
                     }
-                    Button("Exit loop") { deck.toggleLoop() }
+                    Button("Exit loop") { deck.press(.loop) { deck.toggleLoop() } }
                         .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(deck.ink.accent)
                         .padding(.leading, 8)
                         .hint("Stop the loop and play on\(model.keys(of: deck).loop).")
@@ -607,11 +612,16 @@ struct Pads: View {
         switch deck.padMode {
         case .cues:
             let cue = deck.hotCues[i]
+            let section = cue == nil ? deck.sectionCues[i] : nil
             Pad(
-                cue == nil ? "Set hot cue \(i + 1)" : "Hot cue \(i + 1)", title: "\(i + 1)",
-                subtitle: Self.cueSubtitle(i, deck: deck), filled: cue != nil, tint: CueInk.colors[i],
-                hint: Self.cueHint(i, model: model, deck: deck), press: { deck.hotCue(i, quantize: model.quantize, library: model.library) })
-            .contextMenu { if cue != nil { Button("Delete Cue \(i + 1)", role: .destructive) { deck.setHotCue(i, nil, library: model.library) } } }
+                cue == nil && section == nil ? "Set hot cue \(i + 1)" : "Hot cue \(i + 1)", title: "\(i + 1)",
+                subtitle: section?.title ?? Self.cueSubtitle(i, deck: deck), filled: cue != nil, dashed: section != nil, tint: CueInk.colors[i],
+                hint: section.map { "\($0.title): a cue at the start of this part, for now. Right-click to keep it." } ?? Self.cueHint(i, model: model, deck: deck), press: { deck.press(.cue(i)) { deck.hotCue(i, quantize: model.quantize, library: model.library) } })
+            .waits(deck.waiting[.cue(i)])
+            .contextMenu {
+                if cue != nil { Button("Delete Cue \(i + 1)", role: .destructive) { deck.setHotCue(i, nil, library: model.library) } }
+                if section != nil { Button("Keep This Cue") { deck.keepSectionCue(i, library: model.library) } }
+            }
         case .loops:
             let (title, beats) = Self.loops[i]
             let on = deck.loopBeats.map { abs($0 - beats) < 0.01 } ?? false
@@ -620,7 +630,8 @@ struct Pads: View {
             let beats = Self.jumps[i]
             Pad(
                 "Jump \(Int(abs(beats))) beats \(beats < 0 ? "back" : "forward")", title: "\(beats < 0 ? "‹ " : "")\(Int(abs(beats)))\(beats > 0 ? " ›" : "")",
-                tint: deck.ink.accent, hint: deck.scene.beats == nil ? Self.needsGrid : Self.jumpHint(beats), press: { deck.jump(beats) })
+                tint: deck.ink.accent, hint: deck.scene.beats == nil ? Self.needsGrid : Self.jumpHint(beats), press: { deck.press(beats < 0 ? .jumpBack : .jumpForward) { deck.jump(beats) } })
+            .waits(deck.waiting[beats < 0 ? .jumpBack : .jumpForward])
             .disabled(deck.scene.beats == nil)
         case .perform: performPad(i)
         case .slicer:
@@ -753,7 +764,9 @@ extension PadMode {
 }
 
 @MainActor func syncHint(_ deck: Deck, _ keys: DeckKeys) -> String {
-    guard deck.isSynced else { return "Sync: match this deck's tempo and beat to the leading deck\(keys.sync)." }
+    guard deck.isSynced else {
+        return "Sync: match this deck's tempo and beat to the leading deck\(keys.sync). ⇧-click also lines up the phrases."
+    }
     return deck.isLeader
         ? "Sync on, and this deck leads: the other synced decks follow it. Click to switch off\(keys.sync)."
         : "Sync on: this deck follows the tempo and beat of the leading deck. Click to switch off\(keys.sync)."
@@ -772,4 +785,25 @@ extension PadMode {
     deck.isLoaded
         ? "The record: drag around it to scratch, or to nudge the beat. With Slip on the song runs on underneath."
         : "Drop a track here, or double-click one in the library."
+}
+
+extension View {
+    /// A control waiting for the next phrase blinks, with the bars still to go.
+    func waits(_ bars: Int?) -> some View {
+        overlay(alignment: .topTrailing) {
+            if let bars {
+                TimelineView(.periodic(from: .now, by: 0.25)) { t in
+                    let on = Int(t.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
+                    Text("\(bars)")
+                        .font(.system(size: 9, weight: .heavy).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 4).frame(minWidth: 14, minHeight: 14)
+                        .background(Color.white.opacity(on ? 1 : 0.55), in: .capsule)
+                        .offset(x: 4, y: -4)
+                }
+                .allowsHitTesting(false)
+                .accessibilityLabel("Waits for the next phrase, \(bars) \(bars == 1 ? "bar" : "bars")")
+            }
+        }
+    }
 }

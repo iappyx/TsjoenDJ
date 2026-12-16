@@ -17,6 +17,8 @@ final class AppModel {
     let places = Places()
     let preferences = Preferences(store: Harness.isActive ? nil : .standard)
     var settingsTab = SettingsTab.general
+    /// What is typed in the search field of Settings.
+    var settingsQuery = ""
     /// Only views can open the Settings window, so the main window lends its way.
     @ObservationIgnored var openSettings: (() -> Void)?
     @ObservationIgnored var openReport: (() -> Void)?
@@ -40,6 +42,8 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var mixer = Mixer(model: self)
     @ObservationIgnored private(set) lazy var assistant = Assistant(model: self)
     @ObservationIgnored private(set) lazy var setPlan = SetPlan(model: self)
+    /// MIDI clock out, for drum machines and other gear.
+    let midiClock = MIDIClock()
     @ObservationIgnored private(set) lazy var preview = Preview(model: self, silent: ProcessInfo.processInfo.environment["TSJOEN_SILENT"] != nil || Harness.isActive)
     @ObservationIgnored private(set) lazy var gig = GigMode(model: self)
     @ObservationIgnored private(set) lazy var stack = Stack(model: self, folder: places.cache.appending(path: "Stack", directoryHint: .isDirectory))  // Stack.
@@ -74,7 +78,10 @@ final class AppModel {
     @ObservationIgnored private var engineListener: EngineListener?
 
     private(set) var isConnected = false
-    private(set) var output: OutputStatus?
+    private(set) var output: OutputStatus? {
+        // A device with fewer outputs (the music moved to it) gets the mix; the right one, the decks again.
+        didSet { if mixesOutside, output?.channels != oldValue?.channels { sendOutputs() } }
+    }
     private(set) var devices: [DeviceInfo] = []
     private(set) var notices: [Notice] = []
     /// Tracks played since the app started, dimmed in the library.
@@ -116,6 +123,10 @@ final class AppModel {
     /// Second device that plays the headphones.
     var phonesUid: String?
     var bufferFrames: UInt32 = 256
+    /// The decks go to a mixer outside the app, each on outputs of its own; the app does not mix.
+    var mixesOutside = false
+    /// What each pair of outputs plays while mixing outside, from outputs 1–2 on.
+    var outsideRoutes: [OutsideRoute] = []
     @ObservationIgnored private var adopting = false
 
     init() {
@@ -130,6 +141,10 @@ final class AppModel {
         allDecks.forEach {
             $0.onEdited = { [weak self] track in self?.browser.refresh(track) }
             $0.onProblem = { [weak self] text in self?.tell(text, "exclamationmark.triangle.fill", problem: true) }
+            $0.edits = browser.edits
+            $0.onSync = { [weak self, unowned deck = $0] phrases in self?.sync(deck, phrases: phrases) }
+            $0.onWait = { [weak self] deck, wait, action in self?.queue(wait, of: deck, action) ?? false }
+            $0.onUnwait = { [weak self] deck, wait in self?.unqueue(wait, of: deck) }
         }
         drumsBass.installed = { [weak self] in self?.separateLoadedDrumsBass() }
         // Not the display link: mixing and Automix must go on when nothing is drawn.
@@ -158,6 +173,7 @@ final class AppModel {
         }
         browser.library = library
         browser.onProblem = { [weak self] text in self?.tell(text, "exclamationmark.triangle.fill", problem: true) }
+        browser.onCrateRestored = { [weak self] crate in if self?.setPlan.crate == crate { self?.setPlan.reload() } }
         // A file that changed: its waveform and decoded copy go, unless a deck or the analysis uses them.
         browser.onStale = { [weak self] ids in
             guard let self, let library else { return }
@@ -418,6 +434,124 @@ final class AppModel {
         }
     }
 
+    // MARK: MIDI clock
+
+    private func updateClock(beat: Double, bpm: Double, hostTime: UInt64) {
+        midiClock.setSending(preferences.sendsClock)
+        guard midiClock.isSending else { return }
+        midiClock.outputs = preferences.clockOutput.isEmpty ? nil : [preferences.clockOutput]
+        // The setting is in milliseconds, -50 to 200.
+        midiClock.delay = max(-50, min(preferences.clockDelay, 200)) / 1000
+        // The engine's tempo: the leading deck's, or the stack's (it is the one clock of the engine).
+        midiClock.update(beat: beat, bpm: bpm, hostTime: hostTime)
+    }
+
+    /// The CLOCK button: starts the gear on the next phrase of the leading deck (or at once with
+    /// `now`, or without a deck that plays), or stops it.
+    func pressClock(now: Bool = false) {
+        if midiClock.isRunning || midiClock.startsAt != nil { return midiClock.stop() }
+        let leader = decks.first { $0.isLeader && $0.isPlaying }
+        midiClock.start(on: now ? nil : leader?.nextPhraseBeat)
+    }
+
+    // MARK: Phrases
+
+    /// The deck the others follow: the leading one, or else another one that plays.
+    private func phraseLeader(for deck: Deck) -> Deck? {
+        let others = decks.filter { $0 !== deck && $0.isPlaying && $0.phraseBeat != nil }
+        return others.first { $0.isLeader } ?? others.first
+    }
+
+    /// Beats `deck` must jump to be at the same place in its phrase as `leader`, -16 to 16.
+    nonisolated static func phraseJump(from deck: Double, to leader: Double) -> Double {
+        let n = Deck.phraseBeats
+        var d = (leader - deck).rounded().truncatingRemainder(dividingBy: n)
+        if d > n / 2 { d -= n }
+        if d <= -n / 2 { d += n }
+        return d
+    }
+
+    /// An action waiting for beat `beat` of deck `watch`.
+    private struct Waiting {
+        let id: UInt32
+        let deck: Deck
+        let what: Deck.Wait
+        let watch: Deck
+        let beat: Double
+        /// The beat of `watch` at the last frame.
+        var last: Double?
+    }
+    @ObservationIgnored private var waits: [Waiting] = []
+    @ObservationIgnored private var lastWait: UInt32 = 0
+
+    /// Waits for the next phrase of the deck itself while it plays, or else of the deck it would
+    /// follow. False when neither plays: then there is nothing to wait for.
+    private func queue(_ what: Deck.Wait, of deck: Deck, _ action: WaitingAction) -> Bool {
+        guard let watch = deck.isPlaying ? deck : phraseLeader(for: deck), let beat = watch.nextPhraseBeat else { return false }
+        unqueue(what, of: deck)
+        lastWait &+= 1
+        player?.queue(id: lastWait, watch: UInt8(watch.index), beat: beat, action: action)
+        waits.append(Waiting(id: lastWait, deck: deck, what: what, watch: watch, beat: beat))
+        updateWaits()
+        return true
+    }
+
+    private func unqueue(_ what: Deck.Wait, of deck: Deck) {
+        for w in waits where w.deck === deck && w.what == what { player?.unqueue(id: w.id) }
+        waits.removeAll { $0.deck === deck && $0.what == what }
+        deck.setWaiting(what, bars: nil)
+    }
+
+    /// Calls off everything that waits (Esc), or what involves `deck` (a new track on it).
+    @discardableResult
+    func cancelWaits(of deck: Deck? = nil) -> Bool {
+        let gone = waits.filter { deck == nil || $0.deck === deck || $0.watch === deck }
+        for w in gone { unqueue(w.what, of: w.deck) }
+        return !gone.isEmpty
+    }
+
+    /// The bars left for what waits; what the engine did leaves the list. The engine did it when
+    /// the deck it watched reached the beat, or jumped right there (a cue, a jump or a loop of
+    /// its own deck moves it away from that beat at once).
+    private func updateWaits() {
+        for i in waits.indices.reversed() {
+            let w = waits[i]
+            guard let now = w.watch.currentBeat else { continue }
+            let jumped = w.last.map { abs(now - $0) > 1 && $0 >= w.beat - 1 } ?? false
+            if now >= w.beat - 0.02 || jumped {
+                waits.remove(at: i)
+                w.deck.waited(w.what)
+            } else {
+                waits[i].last = now
+                w.deck.setWaiting(w.what, bars: max(1, Int(((w.beat - now) / 4).rounded(.up))))
+            }
+        }
+    }
+
+    private func updatePhrases() {
+        updateWaits()
+        for deck in allDecks where deck.placesCues != preferences.placesCues { deck.placesCues = preferences.placesCues }
+        for deck in decks {
+            // Within half a beat of the same place in the phrase.
+            guard deck.isPlaying, let own = deck.phraseBeat, let to = phraseLeader(for: deck)?.phraseBeat else {
+                deck.setInPhrase(false)
+                continue
+            }
+            deck.setInPhrase(Self.phraseJump(from: own, to: to) == 0)
+        }
+    }
+
+    /// Sync, or with `phrases` (⇧, or the setting) also a jump of whole beats to the same place in
+    /// the phrase as the deck it follows. A deck that is synced already only lines up its phrase.
+    func sync(_ deck: Deck, phrases: Bool = false) {
+        let lineUp = phrases || (preferences.syncsPhrases && !deck.isSynced)
+        guard lineUp else { return deck.toggleSync() }
+        if !deck.isSynced { deck.toggleSync() }
+        guard deck.isPlaying, let own = deck.phraseBeat, let to = phraseLeader(for: deck)?.phraseBeat else { return }
+        let beats = Self.phraseJump(from: own, to: to)
+        if beats != 0 { deck.jump(beats) }
+    }
+
     func dismiss(_ notice: Notice) { withAnimation(Motion.move) { notices.removeAll { $0.id == notice.id } } }
 
     // MARK: Every frame
@@ -433,6 +567,9 @@ final class AppModel {
                 browser.reloadSets()
             }
         }
+        updatePhrases()
+        let snap = frame.snapshot
+        updateClock(beat: snap.beat, bpm: snap.stack_bpm, hostTime: snap.host_time)
         engineFrames = frame.snapshot.frames
         mic.update(level: frame.snapshot.mic_level, ducking: frame.snapshot.talkover_db)
         controllers.update(frame.time)

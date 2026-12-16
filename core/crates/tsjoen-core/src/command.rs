@@ -6,6 +6,60 @@ use std::path::PathBuf;
 /// Deck index, 0 to `DECKS - 1`.
 pub type DeckId = u8;
 
+/// Output pairs of the audio device that `Command::Outputs` can fill: channels 1–2, 3–4 and so on.
+pub const OUTPUT_PAIRS: usize = 8;
+
+/// What a pair of outputs of the audio device plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Route {
+    #[default]
+    Off,
+    /// The mix of the app: what the audience hears when the app mixes.
+    Mix,
+    /// The headphones, when they are on the same device.
+    Phones,
+    /// One deck alone, before the app's trim, EQ, filter, fader and crossfader: for a mixer outside
+    /// the app. With its automatic gain, its parts and key.
+    Deck(DeckId),
+    /// The stack, the sampler and the microphone together, also for a mixer outside the app.
+    Extras,
+}
+
+impl Route {
+    /// The app mixes: the mix on 1–2, the headphones on 3–4.
+    pub const USUAL: [Route; OUTPUT_PAIRS] =
+        [Route::Mix, Route::Phones, Route::Off, Route::Off, Route::Off, Route::Off, Route::Off, Route::Off];
+}
+
+fn usual_routes() -> [Route; OUTPUT_PAIRS] {
+    Route::USUAL
+}
+
+/// What a `Command::Queue` does once its beat comes: the deck commands of the same names.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Queued {
+    Play { deck: DeckId },
+    HotCue { deck: DeckId, index: u8 },
+    Loop { deck: DeckId, beats: Option<f64> },
+    BeatJump { deck: DeckId, beats: f64 },
+    Stems { deck: DeckId, music: f32, voice: f32 },
+    DrumsBass { deck: DeckId, drums: f32, bass: f32 },
+}
+
+impl Queued {
+    /// The deck command it stands for.
+    pub fn command(self) -> Command {
+        match self {
+            Self::Play { deck } => Command::Play { deck, on: true },
+            Self::HotCue { deck, index } => Command::HotCue { deck, index },
+            Self::Loop { deck, beats } => Command::Loop { deck, beats },
+            Self::BeatJump { deck, beats } => Command::BeatJump { deck, beats },
+            Self::Stems { deck, music, voice } => Command::Stems { deck, music, voice },
+            Self::DrumsBass { deck, drums, bass } => Command::DrumsBass { deck, drums, bass },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SyncMode {
     #[default]
@@ -417,6 +471,22 @@ pub enum Command {
         drums: f32,
         bass: f32,
     },
+    /// Waits until deck `watch` plays beat `beat` (of its grid), then does `action`: the next
+    /// phrase, for a cue, a loop, a start or a part. `id` calls it off with `Unqueue`.
+    Queue {
+        id: u32,
+        watch: DeckId,
+        beat: f64,
+        action: Queued,
+    },
+    /// Calls off a `Queue` that has not happened yet.
+    Unqueue {
+        id: u32,
+    },
+    /// What each pair of outputs of the device plays. `Route::USUAL` is the app mixing.
+    Outputs {
+        routes: [Route; OUTPUT_PAIRS],
+    },
     /// Stack: loops caught from the decks and the microphone, layered on a clock of their own.
     Stack {
         action: StackAction,
@@ -551,6 +621,8 @@ pub struct MixerState {
     pub buffer_frames: u32,
     pub mic: MicSettings,
     pub mic_input: Option<String>,
+    #[serde(default = "usual_routes")]
+    pub outputs: [Route; OUTPUT_PAIRS],
 }
 
 impl Default for MixerState {
@@ -573,6 +645,7 @@ impl Default for MixerState {
             buffer_frames: 256,
             mic: MicSettings::default(),
             mic_input: None,
+            outputs: Route::USUAL,
         }
     }
 }
@@ -611,6 +684,7 @@ impl MixerState {
             }
             C::Mic { settings } => self.mic = *settings,
             C::MicInput { uid } => self.mic_input.clone_from(uid),
+            C::Outputs { routes } => self.outputs = *routes,
             _ => {
                 if let Some(deck) = command.deck().and_then(|d| self.decks.get_mut(d as usize)) {
                     deck.apply(command);
@@ -657,6 +731,7 @@ impl MixerState {
             C::SplitCue { on: self.split_cue },
         ];
         out.push(C::SamplerLevel { level: self.sampler_level });
+        out.push(C::Outputs { routes: self.outputs });
         out.push(C::MicInput { uid: self.mic_input.clone() });
         out.push(C::Mic { settings: self.mic });
         for (i, sample) in self.samples.iter().enumerate().filter(|(_, s)| s.is_some()) {

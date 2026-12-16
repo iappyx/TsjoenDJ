@@ -177,7 +177,7 @@ struct StageArea: View {
         ZStack {
             Stage(model: model)
             VStack(spacing: 3) {
-                ForEach(model.lanes, id: \.self) { LaneOverlay(deck: model.allDecks[$0], compact: model.showsFour) }
+                ForEach(model.lanes, id: \.self) { LaneOverlay(deck: model.allDecks[$0], compact: model.showsFour, meter: model.preferences.phraseMeter) }
             }
         }
         .overlay(alignment: .top) { Ink.hairline.frame(height: 1) }
@@ -188,6 +188,7 @@ struct StageArea: View {
 struct LaneOverlay: View {
     let deck: Deck
     var compact = false
+    var meter = true
     @State private var picking = false
 
     var body: some View {
@@ -213,6 +214,10 @@ struct LaneOverlay: View {
                     }
                 }
                 Spacer()
+                if meter, let bar = deck.phraseBar {
+                    PhraseMeter(bar: bar, inStep: deck.inPhrase, tint: deck.ink.accent)
+                        .scaleEffect(compact ? 0.86 : 1, anchor: .trailing)
+                }
                 if let next = deck.upcoming {
                     Upcoming(title: next.title, bars: next.bars, color: color(next.title)).scaleEffect(compact ? 0.86 : 1, anchor: .trailing)
                         .allowsHitTesting(false)
@@ -230,6 +235,36 @@ struct LaneOverlay: View {
 
     private func color(_ title: String) -> Color {
         deck.details?.sections.first { $0.kind.title == title }?.kind.color ?? deck.ink.accent
+    }
+}
+
+/// The bar of its phrase the deck is at, of eight; green while the deck is at the same bar of its
+/// phrase as the deck it follows.
+struct PhraseMeter: View {
+    let bar: Int
+    let inStep: Bool
+    let tint: Color
+
+    var body: some View {
+        let lit = inStep ? Color.green : tint
+        HStack(spacing: 3) {
+            ForEach(1...8, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(i == bar ? lit : i < bar ? lit.opacity(0.4) : Color.white.opacity(0.12))
+                    .frame(width: i == 1 || i == 5 ? 7 : 5, height: 14)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .panel(tint: inStep ? Color.green.opacity(0.18) : .clear)
+        .animation(Motion.press, value: bar)
+        .animation(Motion.move, value: inStep)
+        .hint(inStep
+            ? "Bar \(bar) of 8 of this phrase, in step with the deck it follows."
+            : "Bar \(bar) of 8 of this phrase. Display only: to line it up with the deck it follows, hold ⇧ and click this deck's Sync button (⇧E / ⇧P).")
+        .accessibilityElement()
+        .accessibilityLabel("Phrase")
+        .accessibilityValue("bar \(bar) of 8\(inStep ? ", in step" : "")")
     }
 }
 

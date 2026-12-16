@@ -10,16 +10,137 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $model.settingsTab) {
-            Tab("General", systemImage: "gearshape", value: SettingsTab.general) { GeneralSettings(model: model, preferences: model.preferences) }
-            Tab("Audio", systemImage: "hifispeaker", value: SettingsTab.audio) { AudioSettings(model: model) }
-            Tab("Mixing", systemImage: "slider.vertical.3", value: SettingsTab.mixing) { MixingSettings(model: model, preferences: model.preferences) }
-            Tab("Controllers", systemImage: "pianokeys", value: SettingsTab.controllers) { ControllerSettings(controllers: model.controllers) }
-            Tab("Library", systemImage: "music.note.list", value: SettingsTab.library) { LibrarySettings(model: model, preferences: model.preferences) }
-            Tab("Keyboard", systemImage: "keyboard", value: SettingsTab.keyboard) { KeyboardSettings() }
+            Tab("General", systemImage: "gearshape", value: SettingsTab.general) { searchable { GeneralSettings(model: model, preferences: model.preferences) } }
+            Tab("Audio", systemImage: "hifispeaker", value: SettingsTab.audio) { searchable { AudioSettings(model: model) } }
+            Tab("Mixing", systemImage: "slider.vertical.3", value: SettingsTab.mixing) { searchable { MixingSettings(model: model, preferences: model.preferences) } }
+            Tab("Controllers", systemImage: "pianokeys", value: SettingsTab.controllers) { searchable { ControllerSettings(controllers: model.controllers) } }
+            Tab("Library", systemImage: "music.note.list", value: SettingsTab.library) { searchable { LibrarySettings(model: model, preferences: model.preferences) } }
+            Tab("Keyboard", systemImage: "keyboard", value: SettingsTab.keyboard) { searchable { KeyboardSettings() } }
         }
         .frame(width: 560)
         .scenePadding(.minimum, edges: .bottom)
         .tint(DeckInk.decks[0].accent)
+    }
+
+    /// A page with the search field above it; while it holds text, the settings that match instead.
+    private func searchable(@ViewBuilder _ page: () -> some View) -> some View {
+        VStack(spacing: 0) {
+            TextField("Search Settings", text: $model.settingsQuery)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
+                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 2)
+                .accessibilityLabel("Search Settings")
+            if model.settingsQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                page()
+            } else {
+                SettingsResults(model: model)
+            }
+        }
+    }
+}
+
+/// One setting, the page it is on, and other words someone may type for it.
+struct SettingsEntry: Identifiable, Equatable {
+    let title: String
+    let tab: SettingsTab
+    let words: String
+    var id: String { "\(tab) \(title)" }
+
+    static let all: [SettingsEntry] = [
+        .init(title: "Theme", tab: .general, words: "look appearance dark midnight daylight black bright"),
+        .init(title: "Waveforms", tab: .general, words: "waveform colours colors spectrum white deck"),
+        .init(title: "Waveform style", tab: .general, words: "look moonlight stems lanes bass below beat blocks body peaks neon lines"),
+        .init(title: "Deck colours", tab: .general, words: "deck colors colour color"),
+        .init(title: "Layout", tab: .general, words: "standard performance prep stack window"),
+        .init(title: "Decks", tab: .general, words: "two four 2 4 window"),
+        .init(title: "Show the effects", tab: .general, words: "effects fx window"),
+        .init(title: "Show the sampler", tab: .general, words: "sampler pads samples window"),
+        .init(title: "Show the microphone", tab: .general, words: "microphone mic talkover window"),
+        .init(title: "Light follows the beat", tab: .general, words: "beat light flash pulse"),
+        .init(title: "Save recordings in", tab: .general, words: "recordings record recording folder wav save"),
+        .init(title: "Mix", tab: .audio, words: "output device speakers sound card interface audio"),
+        .init(title: "Headphones", tab: .audio, words: "headphones cue phones pre-listen preview device"),
+        .init(title: "Split cue", tab: .audio, words: "split cue one device left right ear headphones"),
+        .init(title: "Buffer", tab: .audio, words: "buffer latency delay clicks gaps dropouts"),
+        .init(title: "Send MIDI clock", tab: .audio, words: "midi clock sync drum machine groovebox sequencer tempo start stop"),
+        .init(title: "Mix on a mixer outside the app", tab: .audio, words: "external mixer club outputs channels interface routing deck per output"),
+        .init(title: "Engine load", tab: .audio, words: "engine load cpu performance"),
+        .init(title: "Dropouts", tab: .audio, words: "dropouts clicks gaps glitches performance"),
+        .init(title: "Tempo range", tab: .mixing, words: "tempo pitch fader range bpm"),
+        .init(title: "Quantize", tab: .mixing, words: "quantize snap beat cues loops"),
+        .init(title: "Show the phrase meter", tab: .mixing, words: "phrase meter bars eight in step"),
+        .init(title: "Sync lines up the phrases too", tab: .mixing, words: "phrase sync bars line up align"),
+        .init(title: "Put cues at the sections of a track", tab: .mixing, words: "cues automatic auto sections hot cue intro drop break outro"),
+        .init(title: "Mix button: start with", tab: .mixing, words: "mix button transition automix start"),
+        .init(title: "One singer at a time", tab: .mixing, words: "singer voice vocals mix button"),
+        .init(title: "Separate the voice of every track you load", tab: .mixing, words: "voice vocals music stems split separate"),
+        .init(title: "Separate the drums and bass of every track you load", tab: .mixing, words: "drums bass stems split separate"),
+        .init(title: "Drums and bass model", tab: .mixing, words: "model download remove drums bass stems"),
+        .init(title: "Controller", tab: .controllers, words: "controller midi device hardware"),
+        .init(title: "Set up a controller", tab: .controllers, words: "set up setup learn map mapping guide midi controller"),
+        .init(title: "Jog wheel speed", tab: .controllers, words: "jog wheel scratch speed controller"),
+        .init(title: "Turn the other way round", tab: .controllers, words: "reverse direction invert knob fader controller"),
+        .init(title: "Music folders", tab: .library, words: "music folders add scan import"),
+        .init(title: "Analyse new music in the background", tab: .library, words: "analyse analyze analysis bpm key background"),
+        .init(title: "Room for prepared tracks", tab: .library, words: "room storage disk space cache prepared"),
+        .init(title: "Storage in use", tab: .library, words: "storage disk space cache empty in use"),
+        .init(title: "Backups", tab: .library, words: "backup backups restore last library"),
+        .init(title: "Keyboard shortcuts", tab: .keyboard, words: "keyboard keys shortcuts hotkeys"),
+    ]
+
+    /// The settings with every word of `query` at the start of a word of their title or other words.
+    static func matching(_ query: String) -> [SettingsEntry] {
+        let wanted = words(query)
+        guard !wanted.isEmpty else { return [] }
+        return all.filter { entry in
+            let have = words(entry.title + " " + entry.words)
+            return wanted.allSatisfy { w in have.contains { $0.hasPrefix(w) } }
+        }
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+}
+
+/// What a search in Settings found; a click opens its page.
+private struct SettingsResults: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let found = SettingsEntry.matching(model.settingsQuery)
+        Form {
+            if found.isEmpty {
+                Text("No setting matches “\(model.settingsQuery)”.").foregroundStyle(.secondary)
+            }
+            ForEach(found) { entry in
+                Button {
+                    model.settingsQuery = ""
+                    model.settingsTab = entry.tab
+                } label: {
+                    LabeledContent(entry.title) { Text(entry.tab.title).foregroundStyle(.secondary) }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(entry.title), on the \(entry.tab.title) page")
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension SettingsTab {
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .audio: "Audio"
+        case .mixing: "Mixing"
+        case .controllers: "Controllers"
+        case .library: "Library"
+        case .keyboard: "Keyboard"
+        }
     }
 }
 
@@ -66,7 +187,7 @@ struct GeneralSettings: View {
             } header: {
                 Text("Look")
             } footer: {
-                Note("\(layout.help). Moonlight with Stems and Stem Lanes show the drums, bass and voice apart once a track is split into them (Settings › Mixing), and grey out a part you switch off. Midnight is pure black for a dark room; Daylight is easier to read in a bright one. Switch layouts with ⌘⌥1, ⌘⌥2 and ⌘⌥3.")
+                Note("\(layout.help). Moonlight with Stems and Stem Lanes show the drums, bass and voice apart once a track is split into them (Settings › Mixing), and grey out a part you switch off. Midnight is pure black for a dark room; Daylight is easier to read in a bright one. Switch layouts with ⌘⌥1 to ⌘⌥4.")
             }
             Section("Window") {
                 Picker("Decks", selection: Binding(get: { model.showsFour }, set: { if $0 != model.showsFour { model.toggleFour() } })) {
@@ -131,6 +252,41 @@ struct AudioSettings: View {
                 Note("Split cue is for when you have one device: you hear the next track in the left ear and the mix in the right. The audience hears it too, so leave it off when speakers are connected.")
             }
             Section {
+                Toggle("Mix on a mixer outside the app", isOn: Binding(get: { model.mixesOutside }, set: { model.mixOutside($0) }))
+                    .disabled(!model.canMixOutside && !model.mixesOutside)
+                if !model.canMixOutside && !model.mixesOutside {
+                    Note("Your mix device has 2 outputs. A mixer outside the app needs 4 or more: a mixer or audio interface over USB.")
+                }
+                if model.mixesOutside {
+                    let routes = model.outsideRoutes.count == model.outputPairs ? model.outsideRoutes : model.usualOutsideRoutes
+                    ForEach(0..<model.outputPairs, id: \.self) { pair in
+                        Picker("Outputs \(pair * 2 + 1)–\(pair * 2 + 2)", selection: Binding(get: { routes[pair] }, set: { model.route(pair, to: $0) })) {
+                            ForEach(outsideChoices, id: \.self) { Text($0.title).tag($0) }
+                        }
+                    }
+                }
+            } header: {
+                Text("Mixer")
+            } footer: {
+                Note("With a club mixer or an audio interface of several outputs, each deck can go to a channel of its own and the mixer does the mixing: its faders, EQ, filters, effects and headphones. The app then plays the decks, their parts, loops and cues; its own faders, EQ, crossfader, headphones, Mix button and Automix rest. A recording holds the app's own mix, not the mixer's. If the music has to move to a device of one pair of outputs, the app mixes again.")
+            }
+            Section {
+                Toggle("Send MIDI clock", isOn: Bindable(model.preferences).sendsClock)
+                if model.preferences.sendsClock {
+                    Picker("To", selection: Bindable(model.preferences).clockOutput) {
+                        Text("Every MIDI output").tag("")
+                        ForEach(MIDIHub.shared?.outputNames() ?? [], id: \.self) { Text($0).tag($0) }
+                    }
+                    LabeledContent("Delay") {
+                        Stepper("\(Int(model.preferences.clockDelay)) ms", value: Bindable(model.preferences).clockDelay, in: -50...200, step: 1)
+                    }
+                }
+            } header: {
+                Text("MIDI clock")
+            } footer: {
+                Note("Drum machines, grooveboxes and other software can follow the tempo of the decks: 24 pulses a beat. CLOCK in the top bar starts them on the next phrase of the leading deck (⇧-click: at once) and stops them. If the gear plays late or early, set the delay: more for gear that is behind the speakers.")
+            }
+            Section {
                 Picker("Buffer", selection: Binding(get: { model.bufferFrames }, set: { model.useOutput(model.outputUid, buffer: $0) })) {
                     ForEach(AppModel.buffers, id: \.self) { Text(model.bufferName($0)).tag($0) }
                 }
@@ -142,6 +298,10 @@ struct AudioSettings: View {
                 Note("A smaller buffer reacts faster to your hands. Choose a larger one if you hear clicks or gaps. Changing it can interrupt the music for a moment.")
             }
         }
+    }
+
+    private var outsideChoices: [AppModel.OutsideRoute] {
+        [.off] + (0..<(model.showsFour ? 4 : 2)).map { .deck($0) } + [.extras, .mix]
     }
 
     /// Keeps a device in the list while it is unplugged, so the choice stays visible.
@@ -168,6 +328,15 @@ struct MixingSettings: View {
                 Text("Decks")
             } footer: {
                 Note("The tempo range is how far the speed faders reach. A small range is more precise, and it widens by itself when sync needs more. Quantize keeps cues, loops and jumps on the beat.")
+            }
+            Section {
+                Toggle("Show the phrase meter", isOn: $preferences.phraseMeter)
+                Toggle("Sync lines up the phrases too", isOn: $preferences.syncsPhrases)
+                Toggle("Put cues at the sections of a track", isOn: $preferences.placesCues)
+            } header: {
+                Text("Phrases")
+            } footer: {
+                Note("A phrase is eight bars, counted from the start of each part of a track. The meter next to the countdown shows the bar a deck is at, and turns green when it is at the same bar as the deck it follows. ⇧ with Sync lines the phrases up once; with this on, Sync always does. ⇧ with a cue, loop, jump, Play or a part waits for the next phrase. Cues at the sections fill the empty pads, dashed, for as long as the track is on the deck; right-click one to keep it.")
             }
             Section {
                 Picker("Start with", selection: Binding(get: { preferences.recipe }, set: { model.useRecipe($0) })) {

@@ -68,7 +68,7 @@ final class Keys {
         let decks = model.allDecks
         guard hands.count == 2, decks.indices.contains(hands[0]), decks.indices.contains(hands[1]) else { return false }
         let (a, b) = (decks[hands[0]], decks[hands[1]])
-        func cue(_ deck: Deck, _ slot: Int) { deck.hotCue(slot, quantize: model.quantize, library: model.library) }
+        func cue(_ deck: Deck, _ slot: Int) { deck.press(.cue(slot)) { deck.hotCue(slot, quantize: model.quantize, library: model.library) } }
         switch code {
         case 48:  // Tab
             guard model.showsFour else { return false }
@@ -80,21 +80,23 @@ final class Keys {
                 released.formUnion(others.keys)
                 model.swapHands()
             }
+        case 53:  // Esc calls off what waits for the next phrase
+            guard down, model.cancelWaits() else { return false }
         case 49:  // Space plays and pauses a replay
             guard let replay = model.replay else { return false }
             if down { replay.togglePlay() }
         case 12: a.cue(down)  // Q
-        case 13: if down { a.togglePlay() }  // W
-        case 14: if down { a.toggleSync() }  // E
-        case 15: if down { a.toggleLoop() }  // R
+        case 13: if down { a.press(.play) { a.togglePlay() } }  // W
+        case 14: if down { a.pressSync(phrases: NSEvent.modifierFlags.contains(.shift)) }  // E, ⇧E with the phrases
+        case 15: if down { a.press(.loop) { a.toggleLoop() } }  // R
         case 0: a.bend(down ? -0.03 : 0, from: "keys")  // A
         case 1: a.bend(down ? 0.03 : 0, from: "keys")  // S
-        case 2: if down { a.toggleVoice() }  // D
-        case 38: if down { b.toggleVoice() }  // J
+        case 2: if down { a.press(.voice) { a.toggleVoice() } }  // D
+        case 38: if down { b.press(.voice) { b.toggleVoice() } }  // J
         case 34: b.cue(down)  // I
-        case 31: if down { b.togglePlay() }  // O
-        case 35: if down { b.toggleSync() }  // P
-        case 32: if down { b.toggleLoop() }  // U
+        case 31: if down { b.press(.play) { b.togglePlay() } }  // O
+        case 35: if down { b.pressSync(phrases: NSEvent.modifierFlags.contains(.shift)) }  // P, ⇧P with the phrases
+        case 32: if down { b.press(.loop) { b.toggleLoop() } }  // U
         case 40: b.bend(down ? -0.03 : 0, from: "keys")  // K
         case 37: b.bend(down ? 0.03 : 0, from: "keys")  // L
         case 18, 19, 20, 21: if down { cue(a, [18, 19, 20, 21].firstIndex(of: code) ?? 0) }  // 1 2 3 4

@@ -28,6 +28,90 @@ extension AppModel {
         saveChoices()
     }
 
+    // MARK: A mixer outside the app
+
+    /// What a pair of outputs plays while a mixer outside the app mixes.
+    enum OutsideRoute: Hashable {
+        case off, deck(Int), extras, mix
+
+        var title: String {
+            switch self {
+            case .off: "Nothing"
+            case .deck(let i): "Deck \(DeckInk.decks[i].letter)"
+            case .extras: "Stack, sampler and mic"
+            case .mix: "The app's own mix"
+            }
+        }
+
+        var code: String {
+            switch self {
+            case .off: "off"
+            case .deck(let i): "d\(i)"
+            case .extras: "x"
+            case .mix: "m"
+            }
+        }
+
+        init?(code: String) {
+            switch code {
+            case "off": self = .off
+            case "x": self = .extras
+            case "m": self = .mix
+            default:
+                guard code.hasPrefix("d"), let i = Int(code.dropFirst()), (0..<4).contains(i) else { return nil }
+                self = .deck(i)
+            }
+        }
+    }
+
+    /// Pairs of outputs of the mix device, at most eight.
+    var outputPairs: Int { min(Int(output?.channels ?? 2) / 2, 8) }
+
+    /// A mixer outside needs a device with at least two pairs of outputs.
+    var canMixOutside: Bool { outputPairs >= 2 }
+
+    /// Deck A on 1–2, B on 3–4 and so on, then the stack, sampler and mic.
+    var usualOutsideRoutes: [OutsideRoute] {
+        let decks = (0..<(showsFour ? 4 : 2)).map { OutsideRoute.deck($0) }
+        let all = decks + [.extras]
+        return (0..<outputPairs).map { $0 < all.count ? all[$0] : .off }
+    }
+
+    /// `anyDevice` is for the scripted runs, which have no device with more outputs.
+    func mixOutside(_ on: Bool, anyDevice: Bool = false) {
+        mixesOutside = on && (canMixOutside || anyDevice)
+        // They move the app's faders, which the mixer outside does not hear.
+        if mixesOutside {
+            assistant.isAutomixing = false
+            mixer.cancel()
+        }
+        if mixesOutside, outsideRoutes.count != outputPairs { outsideRoutes = usualOutsideRoutes }
+        sendOutputs()
+        saveChoices()
+    }
+
+    func route(_ pair: Int, to route: OutsideRoute) {
+        if outsideRoutes.count != outputPairs { outsideRoutes = usualOutsideRoutes }
+        guard outsideRoutes.indices.contains(pair) else { return }
+        outsideRoutes[pair] = route
+        sendOutputs()
+        saveChoices()
+    }
+
+    /// Tells the engine what the outputs play: everything as usual unless mixing outside.
+    func sendOutputs() {
+        // Until the device is known, or on a device of one pair, the app mixes as usual.
+        guard mixesOutside, output == nil || canMixOutside else { return player?.setOutputs(routes: []) ?? () }
+        player?.setOutputs(routes: outsideRoutes.map {
+            switch $0 {
+            case .off: .off
+            case .deck(let i): .deck(deck: UInt8(i))
+            case .extras: .extras
+            case .mix: .mix
+            }
+        })
+    }
+
     func usePhones(_ uid: String?) {
         phonesUid = uid
         player?.phones(uid: uid)
@@ -39,7 +123,11 @@ extension AppModel {
 
     private func saveChoices() {
         guard !Harness.isActive else { return }
-        UserDefaults.standard.set(["output": outputUid ?? "", "phones": phonesUid ?? "", "buffer": "\(bufferFrames)"], forKey: Self.choices)
+        UserDefaults.standard.set(
+            [
+                "output": outputUid ?? "", "phones": phonesUid ?? "", "buffer": "\(bufferFrames)",
+                "outside": mixesOutside ? "1" : "0", "routes": outsideRoutes.map(\.code).joined(separator: ","),
+            ], forKey: Self.choices)
     }
 
     /// Goes back to the devices of last time. A device that is not there is used once it appears.
@@ -49,6 +137,10 @@ extension AppModel {
         let buffer = saved["buffer"].flatMap { UInt32($0) } ?? bufferFrames
         if uid("output") != outputUid || buffer != bufferFrames { useOutput(uid("output"), buffer: buffer) }
         if uid("phones") != phonesUid { usePhones(uid("phones")) }
+        outsideRoutes = (saved["routes"] ?? "").split(separator: ",").compactMap { OutsideRoute(code: String($0)) }
+        // Sent once the device is known and has the outputs for it.
+        mixesOutside = saved["outside"] == "1"
+        sendOutputs()
     }
 
     /// "Set.wav" becomes "Set part 2.wav", "Set part 2.wav" becomes "Set part 3.wav", skipping names in use.

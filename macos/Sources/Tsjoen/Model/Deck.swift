@@ -143,6 +143,60 @@ final class Deck {
 
     var isLoaded: Bool { track != nil }
     var hotCues: [Double?] { details?.hotCues ?? Array(repeating: nil, count: 8) }
+
+    // MARK: Cues at the sections
+
+    /// A cue at the start of a section, on an empty pad, for as long as the track is on the deck.
+    struct SectionCue: Equatable {
+        let sample: Double
+        let title: String
+    }
+    /// Cues at the sections, by pad; never saved unless kept.
+    private(set) var sectionCues: [Int: SectionCue] = [:]
+    /// Set from Settings: place cues at the sections.
+    @ObservationIgnored var placesCues = false {
+        didSet { if placesCues != oldValue, let details { placeSectionCues(details) } }
+    }
+
+    /// Fills the empty pads with the starts of the sections, in order, skipping a section that
+    /// starts where an own cue is already.
+    private func placeSectionCues(_ details: TrackDetails) {
+        var cues: [Int: SectionCue] = [:]
+        if placesCues {
+            let own = details.hotCues.compactMap { $0 }
+            let near = 0.5 * max(sampleRate, 1)
+            var sections = details.sections.filter { s in !own.contains { abs($0 - s.start) < near } }.makeIterator()
+            for slot in details.hotCues.indices where details.hotCues[slot] == nil {
+                guard let s = sections.next() else { break }
+                cues[slot] = SectionCue(sample: s.start, title: s.kind.title)
+            }
+        }
+        guard cues != sectionCues else { return }
+        let old = sectionCues
+        sectionCues = cues
+        // The engine has this track already: tell it what changed. On a load the cues travel
+        // with the track (`forEngine`).
+        guard !isElsewhere else { return }
+        for slot in Set(old.keys).union(cues.keys) where old[slot] != cues[slot] {
+            player?.setHotCue(deck: id, slot: UInt8(slot), sample: cues[slot]?.sample, loopBeats: nil)
+        }
+    }
+
+    /// The details as the engine should have them: with the cues at the sections on empty pads.
+    func forEngine(_ details: TrackDetails) -> TrackDetails {
+        var d = details
+        for (slot, cue) in sectionCues where d.hotCues.indices.contains(slot) && d.hotCues[slot] == nil {
+            d.hotCues[slot] = cue.sample
+        }
+        return d
+    }
+
+    /// Keeps a cue at a section as a cue of the DJ's own.
+    func keepSectionCue(_ slot: Int, library: Library?) {
+        guard let cue = sectionCues[slot] else { return }
+        sectionCues[slot] = nil
+        setHotCue(slot, cue.sample, library: library)
+    }
     /// For each hot cue, the beats of the loop it starts, if it starts one.
     var hotLoops: [Double?] { details?.hotLoops ?? Array(repeating: nil, count: 8) }
     var sampleRate: Double { details?.grid?.sampleRate ?? current.sample_rate }
@@ -188,6 +242,7 @@ final class Deck {
         scene.beats = nil
         scene.sections = []
         scene.hotCues = []
+        sectionCues = [:]
     }
 
     func refresh(_ track: Track) { if track.id == self.track?.id { self.track = track } }
@@ -199,6 +254,7 @@ final class Deck {
         }
         scene.sections = details.sections.map { .init(start: $0.start, end: $0.end, color: $0.kind.color.linear) }
         scene.hotCues = zip(details.hotCues, CueInk.colors).compactMap { cue, color in cue.map { ($0, color.linear) } }
+        placeSectionCues(details)
     }
 
     /// `label` is for tracks without a picture: it goes on the record instead of the image.
@@ -237,6 +293,9 @@ final class Deck {
         player?.cue(deck: id, pressed: pressed)
     }
     func toggleSync() { player?.sync(deck: id, on: !isSynced) }
+    /// Sync as pressed by the DJ: with `phrases` (⇧) it also lines up the phrases.
+    @ObservationIgnored var onSync: ((Bool) -> Void)?
+    func pressSync(phrases: Bool = false) { if let onSync { onSync(phrases) } else { toggleSync() } }
     /// Nudges held at the same time, by where they come from (keys, screen, controller, jog), so
     /// letting go of one keeps the others; the engine gets their sum.
     @ObservationIgnored private var bends: [String: Double] = [:]
@@ -331,6 +390,8 @@ final class Deck {
 
     /// Grid changes of the track on this deck, for the Undo pad. A new track starts afresh.
     @ObservationIgnored private let gridUndo = UndoManager()
+    /// Cue changes, for Edit ▸ Undo.
+    @ObservationIgnored var edits: Edits?
     private(set) var canUndoGrid = false
 
     /// Changes the grid, keeps it for good and makes the change undoable.
@@ -409,7 +470,7 @@ final class Deck {
     /// on a track with a beat grid, as that loop.
     func hotCue(_ slot: Int, quantize: Bool, library: Library?) {
         guard hotCues.indices.contains(slot), !isElsewhere else { return }
-        if hotCues[slot] != nil {
+        if hotCues[slot] != nil || sectionCues[slot] != nil {
             player?.hotCue(deck: id, slot: UInt8(slot))
         } else if isLooping, let start = loopStart, let beats = loopBeats, scene.beats != nil {
             setHotCue(slot, max(start, 0), loop: beats, library: library)
@@ -420,15 +481,32 @@ final class Deck {
         }
     }
 
-    /// Sets or clears a hot cue; with `loop` it starts a loop of that many beats.
+    /// Sets or clears a hot cue; with `loop` it starts a loop of that many beats. Undo puts back
+    /// what the slot held, also once the track has left the deck.
     func setHotCue(_ slot: Int, _ sample: Double?, loop: Double? = nil, library: Library?) {
         guard let track, var next = details, next.hotCues.indices.contains(slot) else { return }
+        let was = (next.hotCues[slot], next.hotLoops.indices.contains(slot) ? next.hotLoops[slot] : nil)
+        let name = sample == nil ? "Delete Cue \(slot + 1)" : loop == nil ? "Hot Cue \(slot + 1)" : "Loop on Cue \(slot + 1)"
+        edits?.record(name) { [weak self] in self?.restoreCue(slot, was.0, loop: was.1, of: track.id, library: library) }
         next.hotCues[slot] = sample
         if next.hotLoops.indices.contains(slot) { next.hotLoops[slot] = sample == nil ? nil : loop }
-        apply(next)
+        // First the engine, then the details: a pad left empty may get a cue at a section, which
+        // must come after.
         player?.setHotCue(deck: id, slot: UInt8(slot), sample: sample, loopBeats: loop)
+        apply(next)
         let what = sample == nil ? "Clearing hot cue \(slot + 1)" : loop == nil ? "Hot cue \(slot + 1)" : "Saving the loop on hot cue \(slot + 1)"
         save(what) { try library?.setCue(id: track.id, slot: UInt8(slot), sample: sample, loopBeats: loop) }
+    }
+
+    private func restoreCue(_ slot: Int, _ sample: Double?, loop: Double?, of id: Int64, library: Library?) {
+        if track?.id == id { return setHotCue(slot, sample, loop: loop, library: library) }
+        // The track left the deck: its cue changes in the library only.
+        guard let library, let now = try? library.details(id: id), now.hotCues.indices.contains(slot) else { return }
+        let was = (now.hotCues[slot], now.hotLoops.indices.contains(slot) ? now.hotLoops[slot] : nil)
+        save("Undoing the cue") { try library.setCue(id: id, slot: UInt8(slot), sample: sample, loopBeats: loop) }
+        edits?.record(sample == nil ? "Delete Cue \(slot + 1)" : "Hot Cue \(slot + 1)") { [weak self] in
+            self?.restoreCue(slot, was.0, loop: was.1, of: id, library: library)
+        }
     }
 
     private func sendStems() { player?.stems(deck: id, music: music ? musicLevel : 0, voice: voice ? voiceLevel : 0) }
@@ -548,10 +626,93 @@ final class Deck {
         updateStructure()
     }
 
+    /// Beats in a phrase: eight bars of four.
+    nonisolated static let phraseBeats = 32.0
+
+    // MARK: On the next phrase
+
+    /// What can wait for the next phrase.
+    enum Wait: Hashable {
+        case play, cue(Int), loop, jumpBack, jumpForward, voice, music, drums, bass
+    }
+
+    /// Actions waiting for the next phrase, with the bars still to go.
+    private(set) var waiting: [Wait: Int] = [:]
+    /// Queues an action for the next phrase; false when there is no phrase to wait for.
+    @ObservationIgnored var onWait: ((Deck, Wait, WaitingAction) -> Bool)?
+    @ObservationIgnored var onUnwait: ((Deck, Wait) -> Void)?
+
+    /// A press of a deck control. With ⇧ (or `phrase`) it waits for the next phrase; pressed while
+    /// it waits, it is called off; otherwise `now` does it at once.
+    func press(_ wait: Wait, phrase: Bool? = nil, now: () -> Void) {
+        if waiting[wait] != nil { return onUnwait?(self, wait) ?? () }
+        if phrase ?? NSEvent.modifierFlags.contains(.shift), let action = waitingAction(wait), onWait?(self, wait, action) == true { return }
+        now()
+    }
+
+    func setWaiting(_ wait: Wait, bars: Int?) { if waiting[wait] != bars { waiting[wait] = bars } }
+
+    /// What the engine does when the phrase comes; nil for what cannot wait.
+    private func waitingAction(_ wait: Wait) -> WaitingAction? {
+        switch wait {
+        case .play: isPlaying || !isLoaded ? nil : .play(deck: id)
+        case .cue(let i): hotCues.indices.contains(i) && (hotCues[i] != nil || sectionCues[i] != nil) ? .hotCue(deck: id, index: UInt8(i)) : nil
+        case .loop: .loop(deck: id, beats: isLooping ? nil : 4)
+        case .jumpBack: scene.beats == nil ? nil : .beatJump(deck: id, beats: -Self.phraseBeats)
+        case .jumpForward: scene.beats == nil ? nil : .beatJump(deck: id, beats: Self.phraseBeats)
+        case .voice: canSwitchStems ? .stems(deck: id, music: music ? musicLevel : 0, voice: voice ? 0 : voiceLevel) : nil
+        case .music: canSwitchStems ? .stems(deck: id, music: music ? 0 : musicLevel, voice: voice ? voiceLevel : 0) : nil
+        case .drums: canSwitchDrumsBass ? .drumsBass(deck: id, drums: drums ? 0 : drumsLevel, bass: bass ? bassLevel : 0) : nil
+        case .bass: canSwitchDrumsBass ? .drumsBass(deck: id, drums: drums ? drumsLevel : 0, bass: bass ? 0 : bassLevel) : nil
+        }
+    }
+
+    /// The engine did it: the buttons follow.
+    func waited(_ wait: Wait) {
+        setWaiting(wait, bars: nil)
+        switch wait {
+        case .voice: voice.toggle()
+        case .music: music.toggle()
+        case .drums: drums.toggle()
+        case .bass: bass.toggle()
+        default: break
+        }
+    }
+
+    /// The beat the next phrase starts on: the next eight bars, or the next section if that comes
+    /// sooner. Right at the line, the one after.
+    var nextPhraseBeat: Double? {
+        guard let beats = scene.beats, let into = phraseBeat else { return nil }
+        let now = beats.beat(at: position)
+        var next = now - into + Self.phraseBeats
+        if let s = details?.sections.map({ beats.beat(at: $0.start).rounded() }).first(where: { $0 > now + 0.25 }) { next = min(next, s) }
+        if next - now < 0.25 { next += Self.phraseBeats }
+        return next
+    }
+
+    /// Where the deck is in its phrase, in beats from its start (0 to 32). A phrase is eight bars,
+    /// counted from the start of the section the deck is in, or from the first beat of the grid.
+    @ObservationIgnored private(set) var phraseBeat: Double?
+    /// The bar of the phrase, 1 to 8, for the meter.
+    private(set) var phraseBar: Int?
+    /// The bar of its phrase is the bar the leading deck is at in its own.
+    private(set) var inPhrase = false
+
+    func setInPhrase(_ on: Bool) { set(\.inPhrase, on) }
+
     private func updateStructure() {
         let sections = details?.sections ?? []
         let now = sections.first { $0.start <= position && position < $0.end }
         set(\.section, now?.kind)
+        if let beats = scene.beats {
+            let from = now.map { beats.beat(at: $0.start).rounded() } ?? 0
+            let into = (beats.beat(at: position) - from).truncatingRemainder(dividingBy: Self.phraseBeats)
+            phraseBeat = into < 0 ? into + Self.phraseBeats : into
+            set(\.phraseBar, Int((phraseBeat ?? 0) / 4) + 1)
+        } else {
+            phraseBeat = nil
+            set(\.phraseBar, nil)
+        }
         guard let beats = scene.beats, let next = sections.first(where: { $0.start > position + 1 }) else {
             if upcoming != nil { upcoming = nil }
             return

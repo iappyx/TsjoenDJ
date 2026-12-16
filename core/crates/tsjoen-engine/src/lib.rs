@@ -10,7 +10,7 @@ mod sampler;
 mod stack;
 mod track;
 
-pub use engine::{Applied, Control, Engine, OutputFrame, QUANTUM, SendError};
+pub use engine::{Applied, Control, Engine, OutputFrame, QUANTUM, SendError, TAPS};
 pub use sampler::Sample;
 pub use stack::{Layer, Record}; // Stack.
 pub use track::{Audio, Track};

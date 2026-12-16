@@ -8,7 +8,7 @@ use tsjoen_core::{Command, MixerState};
 
 /// Bumped when messages or the snapshot change. A mismatch means the running engine belongs to
 /// another version of the app.
-pub const PROTOCOL: u32 = 12;
+pub const PROTOCOL: u32 = 14;
 /// No message is anywhere near this large; anything bigger is garbage.
 const MAX_MESSAGE: usize = 64 << 20;
 

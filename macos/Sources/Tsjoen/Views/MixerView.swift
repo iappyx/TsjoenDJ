@@ -41,6 +41,27 @@ struct MixerView: View {
             }
             .padding(Space.medium)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A mixer outside the app mixes: these controls only touch the app's own mix.
+            .disabled(model.mixesOutside)
+            .opacity(model.mixesOutside ? 0.3 : 1)
+            // At the bottom: the meters above are drawn on top of anything laid over them.
+            .overlay(alignment: .bottom) {
+                if model.mixesOutside {
+                    HStack(spacing: 8) {
+                        Image(systemName: "slider.vertical.3").font(.system(size: 15))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Your mixer mixes").font(.system(size: 12, weight: .bold))
+                            Text("Each deck goes to its own outputs").font(.system(size: 10.5)).foregroundStyle(Ink.dim)
+                        }
+                    }
+                    .foregroundStyle(Ink.text)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Ink.card.opacity(0.92), in: .rect(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.cardEdge))
+                    .hint("Settings ▸ Audio ▸ Mixer: each deck goes to its own outputs, and the mixer outside the app does the mixing.")
+                    .padding(.bottom, 6)
+                }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Mixer")

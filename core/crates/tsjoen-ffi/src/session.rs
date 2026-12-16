@@ -702,6 +702,7 @@ pub(crate) fn takes_over(c: &Command) -> bool {
             | Command::HeadphoneLevel { .. }
             | Command::SplitCue { .. }
             | Command::Output { .. }
+            | Command::Outputs { .. }
             | Command::Phones { .. }
             | Command::Record { .. }
             | Command::Quantize { .. }

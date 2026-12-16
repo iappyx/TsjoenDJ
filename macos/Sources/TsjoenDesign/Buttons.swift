@@ -124,15 +124,18 @@ public struct Pad: View {
     let on: Bool
     let filled: Bool
     let tint: Color
+    let dashed: Bool
     let press: () -> Void
     let release: () -> Void
     let hint: String?
 
-    /// `filled` pads hold something; `on` pads are active right now.
+    /// `filled` pads hold something; `on` pads are active right now; `dashed` ones hold something
+    /// the app put there for now, such as a cue at a section.
     public init(
-        _ name: String, title: String, subtitle: String? = nil, on: Bool = false, filled: Bool = true, tint: Color,
-        hint: String? = nil, press: @escaping () -> Void, release: @escaping () -> Void = {}
+        _ name: String, title: String, subtitle: String? = nil, on: Bool = false, filled: Bool = true, dashed: Bool = false,
+        tint: Color, hint: String? = nil, press: @escaping () -> Void, release: @escaping () -> Void = {}
     ) {
+        self.dashed = dashed
         self.name = name
         self.hint = hint
         self.title = title
@@ -152,11 +155,16 @@ public struct Pad: View {
                 Text(title).font(.system(size: 13, weight: .bold, design: .rounded))
                 if let subtitle { Text(subtitle).font(.system(size: 9.5, weight: .medium)).monospacedDigit().opacity(0.75) }
             }
-            .foregroundStyle(lit ? Color.black.opacity(0.85) : filled ? Ink.text : Ink.faint)
+            .foregroundStyle(lit ? Color.black.opacity(0.85) : filled || dashed ? Ink.text : Ink.faint)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                shape.fill(filled ? tint.opacity(lit ? 1 : 0.20) : Color.white.opacity(lit ? 0.5 : 0.045))
-                shape.strokeBorder(filled ? tint.opacity(lit ? 1 : 0.55) : Color.white.opacity(0.08))
+                if dashed && !filled {
+                    shape.fill(tint.opacity(lit ? 0.8 : 0.07))
+                    shape.strokeBorder(tint.opacity(lit ? 1 : 0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                } else {
+                    shape.fill(filled ? tint.opacity(lit ? 1 : 0.20) : Color.white.opacity(lit ? 0.5 : 0.045))
+                    shape.strokeBorder(filled ? tint.opacity(lit ? 1 : 0.55) : Color.white.opacity(0.08))
+                }
             }
             .shadow(color: tint.opacity(lit ? 0.55 : 0), radius: 9)
         }
