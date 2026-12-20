@@ -238,9 +238,10 @@ final class Stack {
     /// The crossfader runs from A through the stack to B while the stack can be heard; its middle
     /// is never a deck. Otherwise it is the usual one from A to B, so two decks can be mixed. When
     /// that changes the engine glides the decks to their new level. Within the layout the
-    /// crossfader stays where the hand left it, except that a deck heard alone keeps the stack
-    /// beside it, toward the deck just caught from when both are heard. Leaving the layout it
-    /// moves so the decks heard stay heard, and coming back it returns to where it was.
+    /// crossfader stays where the hand left it: the MASH fader or a loop never moves it, except
+    /// just far enough out of the middle that a deck heard there keeps its level (with both
+    /// heard, the one just caught from). Leaving the layout it moves so the decks heard stay
+    /// heard, and coming back it returns to where it was.
     private func refreshCrossfader(layout: Bool = false) {
         let three = audible
         guard three != isThreeWay else { return }
@@ -259,13 +260,8 @@ final class Stack {
             leftAt = nil
             // Usual crossfader: A is heard short of the B end, B short of the A end.
             let (heardA, heardB) = (a && x < 1, b && x > 0)
-            if heardA && heardB {
-                if let side { model.crossfader = side == 1 ? 0.75 : 0.25 }
-            } else if heardA {
-                model.crossfader = 0.25
-            } else if heardB {
-                model.crossfader = 0.75
-            }
+            let keep = heardA && heardB ? side : heardA ? 0 : heardB ? 1 : nil
+            if let keep { model.crossfader = Self.keepingLevel(of: keep, at: x) }
         } else if layout {
             // Through the stack a deck is heard more than 0.05 from the middle. With both decks
             // playing and only the stack heard, the deck caught from last comes in.
@@ -275,6 +271,17 @@ final class Stack {
             model.crossfader = plain
             leftAt = (x, plain)
         }
+    }
+
+    /// Where the crossfader through the stack gives the deck on `side` (0 A, 1 B) the level the
+    /// usual crossfader gives it at `x`, as near to `x` as that allows; `x` itself when it does
+    /// already. The curves are the engine's: usual, a side is full up to the middle; through the
+    /// stack, a deck is silent within 0.05 of the middle and full from 0.25 away.
+    nonisolated static func keepingLevel(of side: Int, at x: Float) -> Float {
+        let usual = min(2 * (side == 0 ? 1 - x : x), 1)
+        guard usual > 0 else { return x }
+        if side == 0 { return min(x, 0.45 - 0.2 * usual) }
+        return max(x, 0.55 + 0.2 * usual)
     }
 
     // MARK: Catching

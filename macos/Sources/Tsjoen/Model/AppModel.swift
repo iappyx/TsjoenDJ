@@ -22,6 +22,8 @@ final class AppModel {
     /// Only views can open the Settings window, so the main window lends its way.
     @ObservationIgnored var openSettings: (() -> Void)?
     @ObservationIgnored var openReport: (() -> Void)?
+    /// Answers "load on this playing deck?" in place of the window, for the harness.
+    @ObservationIgnored var answersLoad: ((Track, Deck) -> Bool)?
     /// The moment the DJ asked to report a problem, kept until the note is saved.
     @ObservationIgnored var pendingReport: ProblemReport?
     /// The last messages shown, with their time, for a problem report.

@@ -551,7 +551,7 @@ final class Assistant {
             if from.playedSeconds > 8, time - lastLoad > 5, let best = suggestions.first?.track {
                 lastLoad = time
                 queued = best.id
-                model.load(best, on: next)
+                model.load(best, on: next, byHand: false)
             }
             return
         }

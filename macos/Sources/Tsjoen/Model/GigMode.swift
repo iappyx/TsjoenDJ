@@ -92,7 +92,7 @@ final class GigMode {
         guard let next = model.assistant.suggestions.first?.track, let deck = model.decks.first(where: { !$0.isPlaying }) else {
             return model.tell("No track fits after this one. Load one yourself.", "lifepreserver.fill", problem: true)
         }
-        model.load(next, on: deck)
+        model.load(next, on: deck, byHand: false)
         done("Mixing into “\(next.title)”.")
         Task {
             // The first seconds of a track are ready almost at once.

@@ -24,6 +24,8 @@ final class Preferences {
     var syncsPhrases: Bool { didSet { store?.set(syncsPhrases, forKey: "syncsPhrases") } }
     /// Empty pads get cues at the sections of a track, for as long as it is on the deck.
     var placesCues: Bool { didSet { store?.set(placesCues, forKey: "placesCues") } }
+    /// A playing deck takes no other track; when off, loading on one asks first.
+    var locksPlayingDecks: Bool { didSet { store?.set(locksPlayingDecks, forKey: "locksPlayingDecks") } }
     /// MIDI clock out, to the output named (every output when empty), later by `clockDelay` ms.
     var sendsClock: Bool { didSet { store?.set(sendsClock, forKey: "sendsClock") } }
     var clockOutput: String { didSet { store?.set(clockOutput, forKey: "clockOutput") } }
@@ -50,6 +52,7 @@ final class Preferences {
         phraseMeter = on("phraseMeter", true)
         syncsPhrases = on("syncsPhrases", false)
         placesCues = on("placesCues", false)
+        locksPlayingDecks = on("locksPlayingDecks", false)
         sendsClock = on("sendsClock", false)
         clockOutput = store?.string(forKey: "clockOutput") ?? ""
         clockDelay = store?.double(forKey: "clockDelay") ?? 0

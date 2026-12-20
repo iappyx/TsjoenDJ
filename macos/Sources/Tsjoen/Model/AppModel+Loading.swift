@@ -11,13 +11,21 @@ extension AppModel {
     /// The deck for the next track: an empty one, else the one that is not playing.
     var freeDeck: Deck { decks.first { !$0.isLoaded && !$0.isPreparing } ?? decks.first { !$0.isPlaying } ?? decks[1] }
 
-    func load(_ track: Track, on deck: Deck) {
+    /// Loads `track` on `deck`. A playing deck asks first, unless decks are locked or the load is
+    /// not the DJ's own (`byHand` false): then it keeps playing.
+    func load(_ track: Track, on deck: Deck, byHand: Bool = true) {
+        guard library != nil else { return }
+        if deck.isPlaying {
+            guard byHand, !preferences.locksPlayingDecks else {
+                tell("Deck \(deck.ink.letter) is playing. Stop it before loading another track.", "hand.raised.fill")
+                return
+            }
+            guard answersLoad?(track, deck) ?? Self.alertToLoad(track, on: deck, heard: isHeard(deck)) else { return }
+            if let run = mixer.active, run.from === deck || run.to === deck { mixer.cancel() }
+            player?.play(deck: UInt8(deck.index), on: false)
+        }
         cancelWaits(of: deck)
         guard let library else { return }
-        if deck.isPlaying {
-            tell("Deck \(deck.ink.letter) is playing. Stop it before loading another track.", "hand.raised.fill")
-            return
-        }
         let details: TrackDetails
         do { details = try library.details(id: track.id) } catch {
             tell("“\(track.title)” can’t be loaded: \(error.plain)", "exclamationmark.triangle.fill", problem: true)
@@ -297,5 +305,30 @@ extension AppModel {
             deck.apply(details)
             player?.setGrid(deck: UInt8(deck.index), trackId: id, grid: details.grid, autoGainDb: details.autoGainDb)
         }
+    }
+}
+
+extension AppModel {
+    /// Whether the audience hears `deck`: its fader is up and the crossfader lets it through
+    /// (decks A and C on the left, B and D on the right), or a mixer outside the app mixes.
+    func isHeard(_ deck: Deck) -> Bool {
+        guard deck.fader > 0.05 else { return false }
+        return mixesOutside || (deck.index % 2 == 0 ? crossfader < 0.97 : crossfader > 0.03)
+    }
+
+    /// Asks whether the track playing on `deck` may make way for `track`.
+    static func alertToLoad(_ track: Track, on deck: Deck, heard: Bool) -> Bool {
+        loadAlert(track, on: deck, heard: heard).runModal() == .alertSecondButtonReturn
+    }
+
+    static func loadAlert(_ track: Track, on deck: Deck, heard: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Load “\(track.title)” on deck \(deck.ink.letter)?"
+        let playing = deck.track.map { "“\($0.title)”" } ?? "The track"
+        alert.informativeText = "\(playing) on deck \(deck.ink.letter) stops." + (heard ? " The audience hears this deck." : "")
+        alert.alertStyle = heard ? .critical : .warning
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Load").keyEquivalent = ""
+        return alert
     }
 }

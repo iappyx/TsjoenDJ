@@ -68,6 +68,7 @@ struct SettingsEntry: Identifiable, Equatable {
         .init(title: "Dropouts", tab: .audio, words: "dropouts clicks gaps glitches performance"),
         .init(title: "Tempo range", tab: .mixing, words: "tempo pitch fader range bpm"),
         .init(title: "Quantize", tab: .mixing, words: "quantize snap beat cues loops"),
+        .init(title: "Lock playing decks", tab: .mixing, words: "lock playing deck load protect replace confirm"),
         .init(title: "Show the phrase meter", tab: .mixing, words: "phrase meter bars eight in step"),
         .init(title: "Sync lines up the phrases too", tab: .mixing, words: "phrase sync bars line up align"),
         .init(title: "Put cues at the sections of a track", tab: .mixing, words: "cues automatic auto sections hot cue intro drop break outro"),
@@ -324,10 +325,11 @@ struct MixingSettings: View {
                     ForEach(Deck.tempoRanges, id: \.self) { Text("±\(Int($0 * 100)) %").tag($0) }
                 }
                 Toggle("Quantize", isOn: $model.quantize)
+                Toggle("Lock playing decks", isOn: $preferences.locksPlayingDecks)
             } header: {
                 Text("Decks")
             } footer: {
-                Note("The tempo range is how far the speed faders reach. A small range is more precise, and it widens by itself when sync needs more. Quantize keeps cues, loops and jumps on the beat.")
+                Note("The tempo range is how far the speed faders reach. A small range is more precise, and it widens by itself when sync needs more. Quantize keeps cues, loops and jumps on the beat. Loading a track on a playing deck asks first; with the lock on, a playing deck takes no other track.")
             }
             Section {
                 Toggle("Show the phrase meter", isOn: $preferences.phraseMeter)
